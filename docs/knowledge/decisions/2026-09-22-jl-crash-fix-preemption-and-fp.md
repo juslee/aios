@@ -467,7 +467,7 @@ Why this order:
 - **Acceptance:**
   - Primary: the mismatch counter is above 0 in at least one boot, which confirms the mechanism still fires, and PCZERO is 0 in the new arm, which shows it no longer escapes. PCZERO's Fisher p is reported; it is significant only if the previous arm has 5 or more.
   - PANIC and EXCEPTION counts are reported per report type, `frame.rs:51` separately.
-  - Regression guard.
+  - Regression guard. *(2026-12-14: step 3 ran before step 2, as the owner's task brief asked, since after step 200 H1 rather than WEDGE-STUCK dominated the failures. The pair ran, `main` 493894f against the branch at a03fff3, 20 text and 20 gpu boots per arm; results in the [step-3 A/B research note](../research/2026-12-14-jl-crash-fix-3-ab.md). Passed: `elrmm` above 0 in the new arm (37 of 40 boots); text PCZERO 8 → 0 (p = 0.0016) and EXCEPTION 6 → 0 (p = 0.010); gpu EXCEPTION 10 → 0 (p = 0.0002) and PANIC 7 → 0 (p = 0.0042), all 7 the bad-free `free_pages(0x1500, …)` report at `compositor/service.rs:450` (the `frame.rs:51` report), so H1, not H5, is its cause; CLEAN text 4 → 15 and gpu 0 → 15 of 20. Of the 10 non-CLEAN new-arm boots, 9 are H3 `THREAD_TABLE`/`CURRENT_THREAD` re-entries at `ctx=irq-exit` (step 2) and 1 is WEDGE-ALIVE. Gate 1 IPC is at or above 10 µs in both arms (`main` included), so the Gate 1 escalation applies.)*
 
 **Step 4 — FP/SIMD save** (Decision 2B; permanent).
 
