@@ -495,7 +495,8 @@ pub fn unblock(tid: ThreadId, src: WakeSource) -> UnblockOutcome {
 // ---------------------------------------------------------------------------
 
 /// Check if preemption is needed and call schedule() if so.
-/// Called from timer tick handler after incrementing tick.
+/// Called only from `irq_exit` (arch/aarch64/exceptions.rs), the one IRQ-exit
+/// preemption point since crash-fix step 3, after the handler and EOI.
 pub fn check_preemption() {
     let cpu = exceptions::core_id() as usize;
     if !NEED_RESCHED.load(Ordering::Acquire) {

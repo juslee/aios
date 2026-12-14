@@ -343,10 +343,14 @@ fn put_tid_or_unknown(out: &mut UartSink, tid: u32) {
 /// - `ctx` labels `IRQ_CTX[cpu]` with the IRQ mask the handler found
 ///   (`irq_was_on`), as the lock's messages do.
 /// - `t` is CNTVCT_EL0 in seconds.
-/// - `irq_elr`, only in `irq` or `irq-exit` context: ELR_EL1, which still
-///   holds the PC the IRQ interrupted, because no EL1 exception returns in
-///   between (the synchronous handler halts). It names the holder's PC when
-///   an IRQ re-entered a lock its stream held (observability.md §6.5).
+/// - `irq_elr`, only in `irq` or `irq-exit` context: the live ELR_EL1. In
+///   `irq` context it still holds the PC the IRQ interrupted, because no EL1
+///   exception returns in between (the synchronous handler halts), so it
+///   names the holder's PC when an IRQ re-entered a lock its stream held
+///   (observability.md §6.5). In `irq-exit` context it can be stale: if
+///   `irq_exit` switched this thread out and it resumed later, ELR_EL1 holds
+///   what the resuming CPU's last exception wrote, not this thread's PC (the
+///   `TrapFrame` copy is the true one; step 3 restores from it).
 ///
 /// The caller has masked IRQs for good. `putc` only; lowercase keys, and
 /// never `PANIC: `, which the soak harness keys on.

@@ -335,6 +335,10 @@ pub fn install_vector_table() -> u64 {
 /// to `elrmm` or `spsrmm` in this CPU's row: since step 3 these count H1
 /// events that the restore corrected, not ones that escaped.
 ///
+/// A spurious IRQ (INTID 1020 or above) also reaches this point and may
+/// preempt, unlike before step 3. That is intended: with the full frame
+/// saved, every IRQ exit is a safe point, and `NEED_RESCHED` alone decides.
+///
 /// IRQ path: IRQs are masked here (exception entry sets PSTATE.I, and every
 /// dispatch that resumes a thread runs with IRQs masked). No `core::fmt`,
 /// and it compares register values only: CPUs 1–3 run their IRQ path at
