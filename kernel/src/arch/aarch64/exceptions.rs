@@ -9,12 +9,12 @@
 //!   instruction aborts decoded, e.g. guard page faults; then the registers,
 //!   the CPU's thread and context, and a `[tripwire] src=exc` line) and
 //!   halts the core.
-//! - Current EL with SP_ELx, IRQ: `irq_el1_entry` saves the caller-saved
-//!   registers, calls `irq_handler_el1`, counts an ELR_EL1/SPSR_EL1 that
-//!   changed since entry (`irq_frame_check`), restores and returns with
-//!   `eret`.
+//! - Current EL with SP_ELx, IRQ: `irq_el1_entry` saves a full `TrapFrame`
+//!   (x0-x30, ELR_EL1, SPSR_EL1), calls `irq_handler_el1` (handler and EOI)
+//!   and then `irq_exit` (the one preemption point), restores the whole
+//!   frame, ELR_EL1 and SPSR_EL1 included, and returns with `eret`.
 //! - Lower EL (AArch64), synchronous and IRQ: full `TrapFrame` save, the
-//!   handler, restore, `eret`.
+//!   handler (and `irq_exit` for IRQs), restore, `eret`.
 //!
 //! All other entries (SP_EL0, FIQ, SError, AArch32) halt with `b .`.
 
@@ -22,6 +22,7 @@ use core::arch::global_asm;
 
 use shared::tripwire::Key;
 
+use crate::arch::aarch64::trap::TrapFrame;
 use crate::observability::tripwire;
 
 // ---------------------------------------------------------------------------
@@ -160,50 +161,64 @@ global_asm!(
     "    add sp, sp, #272",
     "    eret",
     "",
-    // Current EL IRQ — minimal save: the caller-saved registers Rust may
-    // clobber, x29, and a copy of ELR_EL1/SPSR_EL1 taken at entry. The
-    // 192-byte frame on the interrupted stack, as offsets from the SP at
-    // `bl irq_handler_el1`:
-    //   0x00 ELR_EL1, SPSR_EL1 at entry (compared, never restored)
-    //   0x10 x29, pad (xzr)
-    //   0x20 x18, x30
-    //   0x30 x16, x17 ... 0xb0 x0, x1
-    // SP at the two `bl`s is the interrupted SP - 192 and - 176, both
-    // 16-byte aligned. The stub restores x0-x18, x29 and x30 only. If
-    // `irq_handler_el1` switched threads, the `eret` uses the ELR_EL1 and
-    // SPSR_EL1 the last exception on the resuming CPU left (crash-fix ADR,
-    // H1); `irq_frame_check` counts that (`elrmm`, `spsrmm`) and changes
-    // nothing.
+    // Current EL IRQ — full TrapFrame (crash-fix step 3, ADR F1 + F2). The
+    // 272-byte frame on the interrupted thread's stack has the `TrapFrame`
+    // layout: x0-x30 at 0x00-0xf0, 0x0f8 unused at EL1 (xzr), ELR_EL1 at
+    // 0x100, SPSR_EL1 at 0x108. SP stays 16-byte aligned (272 = 17 * 16).
+    // `irq_handler_el1` does the handler's work and EOI and never switches.
+    // `irq_exit(frame)` is the one preemption point: it may switch this
+    // thread out, and this thread comes back through it later, possibly on
+    // another CPU, after other exceptions have rewritten ELR_EL1/SPSR_EL1.
+    // So the stub reloads both from the frame before `eret`, with IRQs
+    // still masked (exception entry set PSTATE.I, and every path that
+    // resumes a thread runs masked). The frame travels with the thread.
     ".global irq_el1_entry",
     "irq_el1_entry:",
-    "    stp x0,  x1,  [sp, #-16]!",
-    "    stp x2,  x3,  [sp, #-16]!",
-    "    stp x4,  x5,  [sp, #-16]!",
-    "    stp x6,  x7,  [sp, #-16]!",
-    "    stp x8,  x9,  [sp, #-16]!",
-    "    stp x10, x11, [sp, #-16]!",
-    "    stp x12, x13, [sp, #-16]!",
-    "    stp x14, x15, [sp, #-16]!",
-    "    stp x16, x17, [sp, #-16]!",
-    "    stp x18, x30, [sp, #-16]!", // x18 + LR
-    "    stp x29, xzr, [sp, #-16]!", // FP + padding
+    "    sub sp, sp, #272",
+    "    stp x0,  x1,  [sp, #0x00]",
+    "    stp x2,  x3,  [sp, #0x10]",
+    "    stp x4,  x5,  [sp, #0x20]",
+    "    stp x6,  x7,  [sp, #0x30]",
+    "    stp x8,  x9,  [sp, #0x40]",
+    "    stp x10, x11, [sp, #0x50]",
+    "    stp x12, x13, [sp, #0x60]",
+    "    stp x14, x15, [sp, #0x70]",
+    "    stp x16, x17, [sp, #0x80]",
+    "    stp x18, x19, [sp, #0x90]",
+    "    stp x20, x21, [sp, #0xa0]",
+    "    stp x22, x23, [sp, #0xb0]",
+    "    stp x24, x25, [sp, #0xc0]",
+    "    stp x26, x27, [sp, #0xd0]",
+    "    stp x28, x29, [sp, #0xe0]",
+    "    stp x30, xzr, [sp, #0xf0]", // LR; sp_el0 slot unused at EL1
     "    mrs x0, ELR_EL1",
     "    mrs x1, SPSR_EL1",
-    "    stp x0,  x1,  [sp, #-16]!", // entry ELR_EL1 + SPSR_EL1
+    "    stp x0,  x1,  [sp, #0x100]", // elr_el1, spsr_el1
+    "",
     "    bl irq_handler_el1",
-    "    ldp x0,  x1,  [sp], #16", // entry ELR_EL1 + SPSR_EL1 as arguments
-    "    bl irq_frame_check",
-    "    ldp x29, xzr, [sp], #16",
-    "    ldp x18, x30, [sp], #16",
-    "    ldp x16, x17, [sp], #16",
-    "    ldp x14, x15, [sp], #16",
-    "    ldp x12, x13, [sp], #16",
-    "    ldp x10, x11, [sp], #16",
-    "    ldp x8,  x9,  [sp], #16",
-    "    ldp x6,  x7,  [sp], #16",
-    "    ldp x4,  x5,  [sp], #16",
-    "    ldp x2,  x3,  [sp], #16",
-    "    ldp x0,  x1,  [sp], #16",
+    "    mov x0, sp", // x0 = &TrapFrame
+    "    bl irq_exit",
+    "",
+    "    ldp x0,  x1,  [sp, #0x100]",
+    "    msr ELR_EL1, x0",
+    "    msr SPSR_EL1, x1",
+    "    ldp x0,  x1,  [sp, #0x00]",
+    "    ldp x2,  x3,  [sp, #0x10]",
+    "    ldp x4,  x5,  [sp, #0x20]",
+    "    ldp x6,  x7,  [sp, #0x30]",
+    "    ldp x8,  x9,  [sp, #0x40]",
+    "    ldp x10, x11, [sp, #0x50]",
+    "    ldp x12, x13, [sp, #0x60]",
+    "    ldp x14, x15, [sp, #0x70]",
+    "    ldp x16, x17, [sp, #0x80]",
+    "    ldp x18, x19, [sp, #0x90]",
+    "    ldp x20, x21, [sp, #0xa0]",
+    "    ldp x22, x23, [sp, #0xb0]",
+    "    ldp x24, x25, [sp, #0xc0]",
+    "    ldp x26, x27, [sp, #0xd0]",
+    "    ldp x28, x29, [sp, #0xe0]",
+    "    ldr x30,      [sp, #0xf0]",
+    "    add sp, sp, #272",
     "    eret",
     "",
     // Lower EL IRQ — full TrapFrame save (same as Sync but calls irq_handler_el1).
@@ -234,6 +249,8 @@ global_asm!(
     "    str x1,        [sp, #0x108]",
     "",
     "    bl irq_handler_el1",
+    "    mov x0, sp", // x0 = &TrapFrame
+    "    bl irq_exit",
     "",
     "    ldr x1,        [sp, #0x108]",
     "    msr SPSR_EL1, x1",
@@ -306,31 +323,36 @@ pub fn install_vector_table() -> u64 {
     addr
 }
 
-/// Count an IRQ return whose `eret` state differs from the IRQ's entry state
-/// (crash-fix ADR, H1). Detect-only.
+/// The EL1 IRQ exit: the one preemption point (crash-fix ADR F2, step 3).
 ///
-/// `irq_el1_entry` calls this after `irq_handler_el1` returns, before it
-/// restores registers and runs `eret`, with the ELR_EL1 and SPSR_EL1 values
-/// it saved at entry. When `irq_handler_el1` switched this thread out and it
-/// was resumed later, possibly on another CPU, the registers hold what the
-/// last exception on the resuming CPU wrote. A difference adds 1 to `elrmm`
-/// or `spsrmm` in this CPU's row. Nothing is restored: the `eret` uses the
-/// registers as they are.
+/// `irq_el1_entry` and `lower_el_irq_entry` call this after
+/// `irq_handler_el1` has done the handler's work and EOI, with `frame` the
+/// `TrapFrame` they saved on the interrupted thread's stack. The preemption
+/// check may switch this thread out; when it is resumed later, possibly on
+/// another CPU, it returns here and the stub reloads ELR_EL1 and SPSR_EL1
+/// from `frame` before `eret` (F1). The registers then hold what the last
+/// exception on the resuming CPU wrote, so a difference from `frame` adds 1
+/// to `elrmm` or `spsrmm` in this CPU's row: since step 3 these count H1
+/// events that the restore corrected, not ones that escaped.
 ///
 /// IRQ path: IRQs are masked here (exception entry sets PSTATE.I, and every
-/// dispatch that resumes a thread runs with IRQs masked). No lock, no
-/// `core::fmt`, and it compares register values only: CPUs 1–3 run their IRQ
-/// path at physical-alias PCs, so an address this code computed would be
-/// physical there.
+/// dispatch that resumes a thread runs with IRQs masked). No `core::fmt`,
+/// and it compares register values only: CPUs 1–3 run their IRQ path at
+/// physical-alias PCs, so an address this code computed would be physical
+/// there.
 #[no_mangle]
 #[inline(never)]
-extern "C" fn irq_frame_check(entry_elr: u64, entry_spsr: u64) {
-    if read_elr_el1() != entry_elr {
+extern "C" fn irq_exit(frame: &TrapFrame) {
+    tripwire::irq_preempt_check();
+    crate::sched::check_preemption();
+    if read_elr_el1() != frame.elr_el1 {
         tripwire::bump_masked(Key::Elrmm, 0);
     }
-    if read_spsr_el1() != entry_spsr {
+    if read_spsr_el1() != frame.spsr_el1 {
         tripwire::bump_masked(Key::Spsrmm, 0);
     }
+    // Back to thread context, on the CPU this thread returns on.
+    tripwire::irq_leave();
 }
 
 /// Synchronous exception handler called from the vector table.

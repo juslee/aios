@@ -1133,6 +1133,8 @@ update time accounting`"]
     CHECK -->|No| RESUME["Resume current thread"]
 ```
 
+**Implementation (aarch64, crash-fix step 3).** The EL1 IRQ entry stub (`irq_el1_entry`, `kernel/src/arch/aarch64/exceptions.rs`) saves a full 272-byte `TrapFrame` (x0–x30, ELR_EL1, SPSR_EL1) on the interrupted thread's stack. `irq_handler_el1` acknowledges, dispatches and writes EOI, and never switches. The stub then calls `irq_exit(frame)`, the one preemption point, which runs the `NEED_RESCHED` check and may switch threads. A thread switched out there resumes through `irq_exit` later, possibly on another CPU, and the stub reloads ELR_EL1 and SPSR_EL1 from its own frame before `eret`, so the return state travels with the thread ([crash-fix ADR](../knowledge/decisions/2026-09-22-jl-crash-fix-preemption-and-fp.md) F1, F2). `NEED_RESCHED` is still set on every tick until step 6a (F3).
+
 -----
 
 ## 9. DMA

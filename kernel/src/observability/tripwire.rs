@@ -14,8 +14,8 @@
 //! - Dispatch bookkeeping: [`note_dispatch`] at the four `CURRENT_THREAD`
 //!   commit sites keeps the per-CPU switch generation, the lock-free
 //!   current-thread mirror and the per-thread last-CPU and last-run stamps.
-//!   `irq_handler_el1` and `schedule()` keep the per-CPU IRQ context label
-//!   ([`irq_enter`], [`irq_preempt_check`], [`irq_leave`], [`irq_ctx`],
+//!   `irq_handler_el1`, `irq_exit` and `schedule()` keep the per-CPU IRQ
+//!   context label ([`irq_enter`], [`irq_preempt_check`], [`irq_leave`], [`irq_ctx`],
 //!   [`set_irq_ctx`]).
 //! - Wake attribution: `unblock` reports each wake by source
 //!   ([`note_unblock`], [`note_unblock_target`]). The IPC wait paths store
@@ -68,7 +68,8 @@
 //! `klog!`, no stack arrays and no copies of aggregates of 16 bytes or more,
 //! and they are `#[inline(never)]`, so a disassembly attributes their
 //! instructions to them. The dispatch and IRQ-context functions follow the
-//! same rules: `schedule()` and `irq_handler_el1` call them in the timer IRQ.
+//! same rules: `schedule()`, `irq_handler_el1` and `irq_exit` call them in
+//! the timer IRQ.
 //! So do [`note_unblock`], [`note_unblock_target`], [`mark_wake_pending`] and
 //! [`clear_wake_pending`], which the timeout scans reach from the timer IRQ,
 //! and [`check_restore`], which `schedule()` calls. The scan functions
@@ -891,7 +892,7 @@ static SWITCH_GEN: [AtomicU64; MAX_CORES] = [const { AtomicU64::new(0) }; MAX_CO
 static CURRENT_TID: [AtomicU32; MAX_CORES] = [const { AtomicU32::new(TID_NONE) }; MAX_CORES];
 
 /// Per-CPU context label: [`IRQ_CTX_THREAD`], [`IRQ_CTX_IRQ`] (inside
-/// `irq_handler_el1`) or [`IRQ_CTX_EXIT`] (the handler's preemption check,
+/// `irq_handler_el1`) or [`IRQ_CTX_EXIT`] (`irq_exit`'s preemption check,
 /// which may switch threads). Written only on the CPU it describes, with IRQs
 /// masked.
 static IRQ_CTX: [AtomicU8; MAX_CORES] = [const { AtomicU8::new(IRQ_CTX_THREAD) }; MAX_CORES];
@@ -1425,14 +1426,14 @@ pub fn irq_enter() {
     }
 }
 
-/// `irq_handler_el1`, before `check_preemption`: the handler's own work is
-/// done, and the preemption check, which may switch threads, runs next.
+/// `irq_exit`, before `check_preemption`: the handler's own work is done,
+/// and the preemption check, which may switch threads, runs next.
 #[inline(never)]
 pub fn irq_preempt_check() {
     store_ctx(usize::from(cpu_here()), IRQ_CTX_EXIT);
 }
 
-/// `irq_handler_el1`'s last step: back to thread context. The CPU is read
+/// `irq_exit`'s last step: back to thread context. The CPU is read
 /// again here, because `check_preemption` may have switched this thread out
 /// and resumed it on another CPU.
 #[inline(never)]

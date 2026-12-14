@@ -76,11 +76,13 @@ Boot stack:                   128 KiB `.stack (NOLOAD)` section after .bss, insi
                               A bare `. +=` after a segment's last output section is in no PT_LOAD: never reserved.
 Syscall ABI:                  SVC #0 from EL0; x8 = number, x0-x5 = args, x0 = return.
                               Phase 3 threads run at EL1 → IPC is a direct call, NOT SVC. SVC path wired for future EL0.
-EL1 IRQ entry frame (1b):     irq_el1_entry pushes 192 B onto the interrupted stack: x0-x18, x29,
-                              x30, an xzr pad, and ELR_EL1/SPSR_EL1 as taken at entry (lowest pair).
-                              It restores the GPRs only. irq_frame_check counts an ELR/SPSR that
-                              changed across irq_handler_el1 (elrmm/spsrmm) and restores nothing.
-                              SP at both bl's (interrupted SP - 192, - 176) stays 16-byte aligned.
+EL1 IRQ entry frame (step 3): irq_el1_entry saves a full 272 B TrapFrame (trap.rs layout: x0-x30,
+                              sp_el0 slot unused at EL1, ELR_EL1, SPSR_EL1) on the interrupted stack,
+                              and restores all of it, ELR/SPSR included, before eret. The frame
+                              travels with the thread across a switch (crash-fix ADR F1, H1).
+                              irq_handler_el1 never switches; irq_exit(frame) is the one preemption
+                              point (F2) and counts ELR/SPSR the restore corrected (elrmm/spsrmm).
+                              SP stays 16-byte aligned (272 = 17 x 16). Step 4 adds 528 B FP/SIMD.
 TPIDR_EL1 (1b):               MPIDR Aff0, written by boot.S on every CPU (_start, _secondary_entry)
                               before any Rust code, and by nothing else (not saved or restored on a
                               switch). The IRQ-class lock stamps its CPU id from it (tripwire::cpu_tpidr;
