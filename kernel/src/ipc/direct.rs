@@ -146,9 +146,13 @@ pub fn try_direct_switch(sender_tid: ThreadId, receiver_tid: ThreadId) -> bool {
         // Track transitive inheritance depth.
         receiver.inheritance_depth = (sender_depth + 1).min(MAX_INHERITANCE_DEPTH);
 
-        // Donate time slice and unblock receiver.
+        // Donate time slice and unblock receiver. The receiver runs next on
+        // this CPU without passing through a run queue, so it is Running, as
+        // try_reply_switch's caller is. Runnable here was crash-fix N1: a
+        // tick during the receiver's run took schedule()'s "blocked or dead"
+        // branch and left it in no queue and current nowhere.
         receiver.sched.time_slice_remaining = donated_slice;
-        receiver.sched.state = ThreadState::Runnable;
+        receiver.sched.state = ThreadState::Running;
     }
 
     // --- Block sender ---

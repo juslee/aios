@@ -200,8 +200,9 @@ pub fn schedule(origin: Origin) {
             } else {
                 // Thread blocked or dead — don't re-enqueue. A Runnable
                 // current thread is left unqueued here too. From the IRQ
-                // path that is the N1 orphan (a direct-switch receiver that
-                // nothing queued), so only Origin::Irq counts n1. From
+                // path that was the N1 orphan (a direct-switch receiver that
+                // nothing queued), which try_direct_switch no longer creates
+                // (step 6b): only Origin::Irq counts n1, which should stay 0. From
                 // Origin::Block it is F4(3): a waker on another CPU saw the
                 // Blocked state inside block_current's window and queued or
                 // ran the thread, so it is not orphaned. Origin::Yield gets

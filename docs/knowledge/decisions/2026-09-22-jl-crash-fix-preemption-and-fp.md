@@ -512,6 +512,8 @@ Why this order:
 
 **Step 6b — wake/block** (F5 without the wake token: N1, N7, and N10 if implicated. The token, every blocking-site conversion and, by the capability-lifetime ADR's choice, the notification-deadline fix land in the capability-lifetime PR; see the 2026-09-24 amendment under "Review notes").
 
+*2026-12-15 progress (DEV-2).* After step 2 (#297) and the capability-lifetime PR (#266), a 20-round soak per mode had 19/20 CLEAN boots in each mode. The one real failure, text run 12 (DEGRADED, IPC 0 iters, `orphan=1`), matched N1. This step's first change marks the direct-switch receiver Running, the first sentence of F5's N1 item. `schedule()` still decides from `state == Running`. That decision changes only if the orphan scan stays above 0 after this change. An earlier diagnostic soak, run on step 2 before the wake token existed, took orphans from 2/5 boots to 0/5 with the same one-line change. N7 and N10 are not addressed.
+
 - **Acceptance:**
   - DEGRADED = 0 and WEDGE-ALIVE = 0 in the new arm.
   - The orphan and blocked-with-no-waker scans read 0.
