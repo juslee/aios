@@ -131,7 +131,7 @@ pub fn try_direct_switch(sender_tid: ThreadId, receiver_tid: ThreadId) -> bool {
 
         // Donate time slice and unblock receiver.
         receiver.sched.time_slice_remaining = donated_slice;
-        receiver.sched.state = ThreadState::Runnable;
+        receiver.sched.state = ThreadState::Running;
     }
 
     // --- Block sender ---
