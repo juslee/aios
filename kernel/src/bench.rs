@@ -365,6 +365,25 @@ fn bench_shmem_throughput() -> (u64, u64) {
 // Main entry
 // ---------------------------------------------------------------------------
 
+/// The bench's UART writer. Each `write!`/`writeln!` call goes out with this
+/// CPU's IRQs masked, so a tick cannot preempt bench main in the middle of a
+/// line and let another thread on the same CPU, or the heartbeat, print into
+/// it. Mid-line interleaving split `=== Gate 1 Complete ===` in two 2026-12-15
+/// soaks (#266 gpu run 13, #300 text run 7), and the soak classifier then
+/// read a finished bench as a wedge. Other CPUs can still interleave, because
+/// the UART has no lock; both observed cases came from this CPU.
+struct LineWriter;
+
+impl core::fmt::Write for LineWriter {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        crate::arch::aarch64::daif::with_irqs_masked(|| UartWriter.write_str(s))
+    }
+
+    fn write_fmt(&mut self, args: core::fmt::Arguments<'_>) -> core::fmt::Result {
+        crate::arch::aarch64::daif::with_irqs_masked(|| core::fmt::write(&mut UartWriter, args))
+    }
+}
+
 /// Main benchmark entry point. Creates server threads, runs benchmarks,
 /// prints Gate 1 results.
 pub fn bench_main_entry() -> ! {
@@ -384,7 +403,7 @@ pub fn bench_main_entry() -> ! {
     // do not interleave byte by byte.
     tripwire::set_console_busy(true);
 
-    let mut w = UartWriter;
+    let mut w = LineWriter;
     let _ = writeln!(w, "\n[bench] === Gate 1 Benchmark ===");
 
     // --- Setup: Create bench channel and server ---
