@@ -1380,7 +1380,11 @@ pub fn note_clear(clear: ClearResult) {
 /// `clear_timeout` result for the caller. Thread context.
 #[inline(never)]
 pub fn note_reply_wake(outcome: UnblockOutcome, channel: u64, clear: ClearResult) {
-    if let Some((key, idx)) = tripwire::classify_reply(outcome, channel, clear).key() {
+    let verdict = tripwire::classify_reply(outcome, channel, clear);
+    if verdict == tripwire::WakeVerdict::N2(tripwire::N2Kind::Rblk) {
+        crate::kwarn!(Ipc, "Lost reply wake on channel {}", channel);
+    }
+    if let Some((key, idx)) = verdict.key() {
         bump(key, idx);
     }
 }
