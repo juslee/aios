@@ -534,78 +534,86 @@ These subsystems do not have their own standalone phases — their work is distr
 
 ## 9. Success Metrics Per Tier
 
+The checklist tracks the [tier milestones](#2-tier-milestones). Phase numbers refer to the [dependency graph](#3-phase-dependencies) and [phase detail reference](#8-phase-detail-reference). The linked [decision gates](#5-decision-gates) define their review points and criteria.
+
 ### Tier 1 Complete (Week 2) ✅
 
-- [x] Kernel boots on QEMU aarch64
-- [x] Virtual memory with W^X and KASLR
-- [x] IPC round-trip < 10 μs (actual: avg 4 μs, p99 8 μs; target < 5 μs)
-- [x] Capability system enforces access control
-- [x] Service manager spawns and monitors services
+- [x] Kernel boots on QEMU aarch64 — [Phase 1](../phases/01-boot-and-first-pixels.md)
+- [x] Virtual memory with W^X and KASLR — [Phase 2](../phases/02-memory-management.md)
+- [x] IPC round-trip < 10 μs (actual: avg 4 μs, p99 8 μs; target < 5 μs) — [Gate 1 retrospective](#gate-1-retrospective-phase-3-m12-2026-03-13)
+- [x] Capability system enforces access control — [Phase 3](../phases/03-ipc-and-capability-system.md)
+- [x] Service manager spawns and monitors services — [Phase 3](../phases/03-ipc-and-capability-system.md)
 
-### Tier 1.5 Complete (Week 4)
+### Tier 1.5 Complete (Week 4) ✅
 
-- [ ] Persistent spaces with content-addressing and versioning
-- [ ] Kit crate structure established (`kits/` workspace member)
-- [ ] Kit API traits extracted for Memory, IPC, Capability, Storage Kits
-- [ ] Kit testing pattern validated (trait-level tests independent of kernel internals)
+- [x] Persistent spaces with content-addressing and versioning — [Phase 4](../phases/04-block-storage-and-object-store.md#phase-completion-criteria)
+- [x] Kit API module established in the shared crate (`shared/src/kits/`) — [Phase 5](../phases/05-kit-foundation.md#phase-completion-criteria)
+- [x] Kit API traits extracted for Memory, IPC, Capability, Storage Kits — [Phase 5](../phases/05-kit-foundation.md#phase-completion-criteria)
+- [x] Kit testing pattern validated (trait-level tests independent of kernel internals) — [Phase 5](../phases/05-kit-foundation.md#phase-completion-criteria)
 
 ### Tier 2 Complete (Week 11)
 
-- [ ] GPU-accelerated compositor at 60 fps
-- [ ] Window management (floating + tiling)
-- [ ] Terminal emulator with keyboard/mouse input
-- [ ] ANM mesh networking (peer-to-peer space sync), TCP/IP via Bridge (curl works from terminal)
+- [ ] GPU-accelerated compositor at 60 fps — Phases 6–7
+- [ ] Window management (floating + tiling) — [Phase 7](../phases/07-window-compositor-and-shell.md)
+- [ ] Terminal emulator with keyboard/mouse input — Phase 8
+- [ ] ANM mesh networking (peer-to-peer space sync), TCP/IP via Bridge (curl works from terminal) — Phase 9
 
 ### Tier 3 Complete (Week 23) — Gate 4: Intelligence Stack
 
-- [ ] Local LLM inference with streaming responses
-- [ ] Semantic search across spaces (HNSW + BM25 + score fusion)
-- [ ] Conversation bar for natural language interaction
-- [ ] Capability-gated agents with intent verification
-- [ ] Task decomposition and Flow (smart clipboard)
-- [ ] AI-triaged attention management
-- [ ] Conversation manager with streaming token delivery
-- [ ] Identity & credentials with PQC key hierarchy
+[Gate 2](#gate-2-ai-viability-after-phase-12) evaluates AI viability after Phase 12. [Gate 4](#gate-4-intelligence-stack-after-phase-19) calls for intent verification after Phase 19, while [the verifier implementation order](../intelligence/intent-verifier.md#14-implementation-order) puts the core verifier and DIFC in Phase 20. The maintainer needs to decide whether Gate 4 moves after Phase 20 or stays after Phase 19 with a separate intent-verification review.
+
+- [ ] Local LLM inference with streaming responses — Phase 11
+- [ ] Semantic search across spaces (HNSW + BM25 + score fusion) — Phase 13
+- [ ] Conversation bar for natural language interaction — Phase 18
+- [ ] Capability-gated agents — Phase 10
+- [ ] Task decomposition and Flow (smart clipboard) — Phases 16–17
+- [ ] AI-triaged attention management — Phases 14, 15, and 17
+- [ ] Conversation manager with streaming token delivery — Phase 18
+- [ ] Identity & credentials with PQC key hierarchy — Phase 19
 
 ### Tier 4 Complete (Week 34)
 
-- [ ] Intent verification pipeline (DIFC, data flow graph)
-- [ ] Multi-language SDK (Rust, Python, TypeScript)
-- [ ] `aios agent dev/test/audit/publish` workflow
-- [ ] Kernel compute abstraction with GPU compute on QEMU
-- [ ] All syscalls fuzzed, ARM PAC/BTI/MTE enabled
-- [ ] Boot to desktop < 3 seconds
-- [ ] FreeBSD tools, musl libc, self-hosting capability
+- [ ] Intent verification pipeline (DIFC, data flow graph) — [Phase 20](../intelligence/intent-verifier.md#14-implementation-order)
+- [ ] Multi-language SDK (Rust, Python, TypeScript) — Phase 26
+- [ ] `aios agent dev/test/audit/publish` workflow — Phase 26
+- [ ] Kernel compute abstraction with GPU compute on QEMU — Phases 23–24
+- [ ] All syscalls fuzzed, ARM PAC/BTI/MTE enabled — Phases 21–22
+- [ ] Boot to desktop < 3 seconds — Phase 25
+- [ ] FreeBSD tools, musl libc, self-hosting capability — Phase 27
 
 ### Tier 5 Complete (Week 44) — Gate 5: Hardware-Ready
 
-- [ ] Full NTM with complete ANM stack: Space Resolver, Shadow Engine, Resilience Engine, capability gate
-- [ ] USB: xHCI, HID, mass storage, hotplug
-- [ ] WiFi (WPA2/WPA3) and Bluetooth (audio, HID)
-- [ ] Power management: sleep, hibernate, thermal throttling
-- [ ] Runs on Raspberry Pi 4/5
+[Gate 5](#gate-5-hardware-ready-after-phase-33) defines hardware acceptance, including sleep/wake and thermal throttling under sustained load.
+
+- [ ] Full NTM with complete ANM stack: Space Resolver, Shadow Engine, Resilience Engine, capability gate — Phase 28
+- [ ] USB: xHCI, HID, mass storage, hotplug — Phase 29
+- [ ] WiFi (WPA2/WPA3) and Bluetooth (audio, HID) — Phases 30–31
+- [ ] Power management: sleep, hibernate, thermal throttling — Phases 32–33
+- [ ] Runs on Raspberry Pi 4/5 — [Gate 5](#gate-5-hardware-ready-after-phase-33)
 
 ### Tier 6 Complete (Week 56) — Gate 3: Daily Driver
 
-- [ ] Interface Kit with iced bridge (AIOS/Linux/macOS)
-- [ ] Browser Kit with Servo bridge, tab-per-agent isolation
-- [ ] Media player, audio subsystem, camera subsystem
-- [ ] Screen reader, keyboard navigation, Unicode/i18n
+[Gate 3](#gate-3-daily-driver-after-phase-35) takes place after Phase 35, before the remaining Tier 6 phases. It checks browsing, terminal use, file access, and an eight-hour crash-free session.
+
+- [ ] Interface Kit with iced bridge (AIOS/Linux/macOS) — Phase 34
+- [ ] Browser Kit with Servo bridge, tab-per-agent isolation — Phase 35
+- [ ] Media player, audio subsystem, camera subsystem — Phases 36–37
+- [ ] Screen reader, keyboard navigation, Unicode/i18n — Phase 38
 
 ### Tier 7 Complete (Week 68)
 
-- [ ] Verified boot chain with A/B updates
-- [ ] Linux binary compatibility (ELF)
-- [ ] Wayland compatibility (Linux GUI apps)
-- [ ] MDM, fleet management, cross-device sync
-- [ ] Pi 4/5 certified, Pine64 support, VM images published
+- [ ] Verified boot chain with A/B updates — Phase 39
+- [ ] Linux binary compatibility (ELF) — Phase 40
+- [ ] Wayland compatibility (Linux GUI apps) — Phase 41
+- [ ] MDM, fleet management, cross-device sync — Phases 42–43
+- [ ] Pi 4/5 certified, Pine64 support, VM images published — Phase 44
 
 ### Tier 8 Complete (Week 72)
 
-- [ ] Composable capability profiles: OS Base, Runtime, and Subsystem profiles shipped
-- [ ] Agent manifests reference profiles instead of duplicating capabilities
-- [ ] Profile resolution algorithm produces flat CapabilitySet for kernel enforcement
-- [ ] AIRS 5-stage agent capability analysis pipeline operational
-- [ ] `aios agent audit` provides profile suggestions, missing/unused capability detection
-- [ ] Corpus-based outlier detection for agent capability review
-- [ ] Feedback loop: user override tracking improves AIRS accuracy over time
+- [ ] Composable capability profiles: OS Base, Runtime, and Subsystem profiles shipped — Phase 45
+- [ ] Agent manifests reference profiles instead of duplicating capabilities — Phase 45
+- [ ] Profile resolution algorithm produces flat CapabilitySet for kernel enforcement — Phase 45
+- [ ] AIRS 5-stage agent capability analysis pipeline operational — Phase 46
+- [ ] `aios agent audit` provides profile suggestions, missing/unused capability detection — Phase 46
+- [ ] Corpus-based outlier detection for agent capability review — Phase 46
+- [ ] Feedback loop: user override tracking improves AIRS accuracy over time — Phase 46
