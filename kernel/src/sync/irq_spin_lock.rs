@@ -70,7 +70,7 @@ impl LockId {
         let rank = match self.class {
             LockClass::NotifyDeadlines => 0,
             LockClass::NotificationTable => 1,
-            LockClass::SelectWaiters => 2,
+            // Rank 2 is unused: SELECT_WAITERS is no longer an IRQ-class lock.
             LockClass::RunQueues => 3 + u32::from(self.index),
             LockClass::ThreadTable => 3 + MAX_CORES as u32,
             LockClass::CurrentThread => 4 + MAX_CORES as u32 + u32::from(self.index),
@@ -764,9 +764,9 @@ fn reentry_panic(
 // Run-time check of rule (b)
 // ---------------------------------------------------------------------------
 
-/// Visit the words of the 23 IRQ-class locks: THREAD_TABLE, the 8
+/// Visit the words of the 22 IRQ-class locks: THREAD_TABLE, the 8
 /// CURRENT_THREAD and 8 RUN_QUEUES entries, WAKEUP_ERRORS, TIMEOUT_QUEUE,
-/// NOTIFY_DEADLINES, NOTIFICATION_TABLE, SELECT_WAITERS and BOOT_LOG.
+/// NOTIFY_DEADLINES, NOTIFICATION_TABLE and BOOT_LOG.
 ///
 /// The statics are only dereferenced, never compared or published, so this
 /// is correct at physical-alias PCs too.
