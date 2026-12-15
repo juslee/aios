@@ -184,6 +184,10 @@ fn compositor_loop() -> ! {
         }
     }
 
+    // Take INPUT_QUEUE from the input thread's M23 demo logger so
+    // `drain_and_route` sees every key and pointer event.
+    crate::input::claim_queue();
+
     let mut recv_buf = [0u8; ipc::MAX_MESSAGE_SIZE];
 
     // Short receive timeout (~1 frame budget) so the loop runs the compose
@@ -337,21 +341,15 @@ fn present_frame_if_due(state: &mut CompositorState) {
     }
 }
 
-/// Master switch for the compose-and-present loop. M26 Step 28 wires
-/// per-client channels and the test app — the infrastructure needed to
-/// flip this to `true` for visible pixel output. The flip is **deferred
-/// for now** because investigation during Step 28 surfaced a
-/// pre-existing memory-corruption issue (manifests as
-/// `free_pages(addr, 192) — address not in any pool` panic mid-boot,
-/// followed by SURFACE_TABLE corruption that makes shell-surface
-/// AttachBuffer return NotFound on a fresh surface id).
+/// Master switch for the compose-and-present loop.
 ///
-/// The corruption is independent of the compose+present pipeline — it
-/// reproduces with the flag off too — but it currently prevents
-/// reliable visible output. Root-causing it is a separate workstream;
-/// see `docs/knowledge/lessons/2026-05-07-cl-phase-7-m26-step-28-shell-attach-corruption.md`
-/// for the captured evidence.
-const COMPOSITOR_PRESENT_ENABLED: bool = false;
+/// Off from M24 to M26 while boots crashed intermittently (see
+/// `docs/knowledge/decisions/2026-05-07-cl-phase-07-m24-compositor-present-gate.md`
+/// and `docs/knowledge/decisions/2026-09-22-jl-crash-fix-preemption-and-fp.md`).
+/// Turned on once the crash-fix series (#295, #297, #266, #300, #301)
+/// passed its 40 text + 40 GPU soak. Turning it off again leaves the
+/// frame bookkeeping and the `(gated)` stats line running with no pixels.
+const COMPOSITOR_PRESENT_ENABLED: bool = true;
 
 /// Compose any pending surface damage into the back buffer, push it to the
 /// host, flush the resource, then swap front/back so the freshly-composed
@@ -363,7 +361,11 @@ const COMPOSITOR_PRESENT_ENABLED: bool = false;
 /// in Step 17 (M25). The full compose path through `render::compose_frame`
 /// is exercised by the unit tests in `shared::compositor`.
 fn present_frame(state: &mut CompositorState) -> Result<(), GpuError> {
-    let clear_first = state.needs_initial_clear;
+    // Clear on every frame, not just the first: `compose_frame` blits each
+    // visible surface but never repaints uncovered desktop, so a surface
+    // that hides or moves (the Workspace on Super) would leave its old
+    // pixels in the back buffer. Frames are composed only on damage.
+    let clear_first = true;
     let mut frame_damage = DamageTracker::new();
 
     // Snapshot SURFACE_TABLE into a sorted stack-allocated array. Drop

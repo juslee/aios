@@ -56,7 +56,7 @@ Milestones are numbered continuously across all phases. Phase 6 used M19–M22; 
 | **M23 — VirtIO-Input Driver** | 1–7 | End of week 2 | VirtIO-input keyboard + tablet probed and initialized on QEMU; input events logged to UART; `just run-input` works |
 | **M24 — Compositor Core** | 8–16 | End of week 4 | Compositor service running; IPC-based surface lifecycle; software composition with flat z-order and damage tracking; multi-surface display on QEMU; display handoff from GPU Service |
 | **M25 — Window Manager & Input Routing** | 17–23 | End of week 5 | Floating window layout with decorations; pointer hit-testing with software cursor; keyboard/pointer focus; input routing pipeline; move/resize; Alt+Tab; shared crate tests |
-| **M26 — Desktop Shell** | 24–30 | End of week 6 | Status Strip (time, CPU%, memory); Taskbar (surface list, focus indicator); Workspace (static home view); test application + per-client surface channels validating full IPC stack; shell rendering optimization. **Substantively complete; visible-pixel acceptance gated on `COMPOSITOR_PRESENT_ENABLED` flag, deferred to a follow-up workstream — see Step 28 note.** |
+| **M26 — Desktop Shell** | 24–30 | End of week 6 | Status Strip (time, CPU%, memory); Taskbar (surface list, focus indicator); Workspace (static home view); test application + per-client surface channels validating full IPC stack; shell rendering optimization. Visible-pixel output turned on after the boot-crash fixes; see the Step 28 follow-up note. |
 | **M27 — Input Kit, Integration & Gate** | 31–36 | End of week 7 | Input Kit Tier 1 traits extracted; animation stubs; compositor performance benchmarks pass; `just run-compositor` target; documentation updated; all quality gates pass |
 
 -----
@@ -646,7 +646,7 @@ code is exercised by host-side `just test`. Total test count:
 
 **Key reference:** [experience.md](../experience/experience.md) §6 (Status Strip)
 
-**Note (post-implementation):** The strip is compositor-internal — owned by `ProcessId(10)` on the well-known compositor channel. M25's `is_self_channel` already suppresses self-delivery so the strip never receives IPC events. Backed by `shared_memory_create` (the compositor process is granted `SharedMemoryCreate` so the shell stays a normal client of the shmem subsystem). The font renderer is `compositor::text::draw_text_clipped` (spleen 8×16) rather than a hypothetical `gpu::text` 16×32 path. `STATUS_STRIP` is a leaf-independent mutex (see `.claude/CLAUDE.md` lock-ordering note for M26) — never co-held with `SURFACE_TABLE`, `SHARED_REGION_TABLE`, or `FRAME_ALLOC`. Visual confirmation is gated on `COMPOSITOR_PRESENT_ENABLED` (still `false` at end of M26 — see Step 28).
+**Note (post-implementation):** The strip is compositor-internal — owned by `ProcessId(10)` on the well-known compositor channel. M25's `is_self_channel` already suppresses self-delivery so the strip never receives IPC events. Backed by `shared_memory_create` (the compositor process is granted `SharedMemoryCreate` so the shell stays a normal client of the shmem subsystem). The font renderer is `compositor::text::draw_text_clipped` (spleen 8×16) rather than a hypothetical `gpu::text` 16×32 path. `STATUS_STRIP` is a leaf-independent mutex (see `.claude/CLAUDE.md` lock-ordering note for M26) — never co-held with `SURFACE_TABLE`, `SHARED_REGION_TABLE`, or `FRAME_ALLOC`. Visual confirmation came with the Step 28 follow-up, which turned `COMPOSITOR_PRESENT_ENABLED` on.
 
 **Acceptance:** Top bar visible showing time, memory%, core count; updates every second; doesn't obscure window content below
 
@@ -737,6 +737,14 @@ Discovery during implementation: `surface_attach_buffer` had a state-machine bug
 Deferred: `COMPOSITOR_PRESENT_ENABLED` stays `false`. Flipping it surfaces a pre-existing M24 race that produces intermittent crashes (3/10 successful flag-on runs, 4/10 stalls, 3/10 data aborts on low VAs). The race reproduces on `main` too — Step 28's IPC traffic patterns make it easier to hit but don't cause it. Investigation notes, evidence, and follow-up steps are captured in [`docs/knowledge/lessons/2026-05-07-cl-phase-7-m26-step-28-shell-attach-corruption.md`](../knowledge/lessons/2026-05-07-cl-phase-7-m26-step-28-shell-attach-corruption.md). Visible-pixel acceptance ("Test app window visible at 400×300; shows 'Hello from AIOS!'") is deferred to that workstream.
 
 **Acceptance:** Infrastructure deferred check: `just check` zero warnings, `just test` 632 host tests pass, `just run-gpu` boots cleanly with the present flag off and the test-app process spawned (UART logs `[Boot] phase=CompositorReady`); the visible-pixel acceptance ("Test app window visible at 400×300; shows 'Hello from AIOS!'"; keyboard input appends characters; Alt+Tab switches between test app and workspace; Alt+F4 closes it) is deferred to the M24-race follow-up workstream.
+
+**Follow-up (2026-12-15): present flag on.** The boot-crash series (#295, #297, #266, #300, #301) passed 40 text + 40 GPU clean boots, so `COMPOSITOR_PRESENT_ENABLED` is now `true`. Turning it on exposed three bugs that had been hidden while nothing reached the screen:
+
+- **Garbled 8×16 text.** `spleen-font` 0.2.0 reads the PSF1 header with the mode and charsize bytes swapped, so it treats `FONT_8X16` as 256 glyphs of 3 rows and returns three rows of the wrong glyph for every character. The 16×32 boot-log font is PSF2 and was unaffected. `compositor::text` now converts the face to PSF2 at compile time (`shared::font::psf1_to_psf2`, host-tested) and loads that.
+- **Input never reached the compositor.** The M23 demo loop in the input polling thread drained `INPUT_QUEUE` to log events, and it ran straight after each poll, so the compositor almost never saw a key or click. The compositor now calls `input::claim_queue()` before its loop; after that the polling thread only polls. Text-mode boots (no compositor) keep the M23 log.
+- **Taskbar clicks hit nothing; hidden surfaces stayed on screen.** `topmost_at` only walked `WINDOW_Z_ORDER`, which holds no Panel surfaces, so it now tests visible Panel surfaces first. `compose_frame` never repainted uncovered desktop, so `present_frame` now clears every composed frame.
+
+Checked on `just run-gpu` (QEMU virt, headless, input driven over QMP): the Status Strip, Taskbar and test app ("Hello from AIOS!") draw; typed keys append to the test app; bare Super and `[W]` show and hide the Workspace; clicking a Taskbar entry moves focus, and keys then go to that window.
 
 -----
 
