@@ -105,7 +105,7 @@ retain nonblocking probes to bound their diagnostic overhead. Scan B also
 probes `CHANNEL_TABLE` alone with `try_lock`, the exception for that
 thread-context lock.
 
-The IRQ-class rows below keep their positions relative to the thread-context locks. Among themselves, the rank table above is authoritative: `IrqSpinLock` enforces it at run time.
+The IRQ-class rows below keep their positions relative to the thread-context locks. The code takes no thread-context lock while it holds an IRQ-class lock, so the edges those positions allow from an IRQ-class row (for example `THREAD_TABLE` → `CHANNEL_TABLE`) are unused and must stay unused. Among the IRQ-class locks, the rank table above is authoritative and `IrqSpinLock` enforces it at run time: `THREAD_TABLE` → `NOTIFICATION_TABLE`, which the positions and the graph below seem to allow, panics with `IRQ lock rank inversion`.
 
 **Primary hierarchy** (locks must be acquired in increasing position order; never acquire a lower-numbered lock while holding a higher-numbered one):
 
@@ -159,17 +159,17 @@ graph TD
     end
 ```
 
-**Leaf and utility locks** (not part of the main hierarchy — used in isolation or as leaf locks with no nesting):
+**Leaf and utility locks** (not part of the main hierarchy — used in isolation, as leaf locks, or nested only as the IRQ rank table above allows):
 
 | Lock | Location | Notes |
 |---|---|---|
-| `CURRENT_THREAD[N]` | `task/mod.rs` | Per-CPU, no cross-CPU acquisition |
+| `CURRENT_THREAD[N]` | `task/mod.rs` | Per-CPU, no cross-CPU acquisition; IRQ-class, taken under `THREAD_TABLE` by dispatch and the direct switches (rank table above), nothing taken under it |
 | `NOTIFY_DEADLINES` | `ipc/notify.rs` | Notification and select deadlines, leaf: nothing is taken under it; `check_notification_timeouts` collects the expired threads under it and wakes them after the release |
 | `ECHO_CHANNEL` | `service/mod.rs` | Test infrastructure, leaf |
 | `SAMPLE_BUF` | `bench.rs` | Benchmark data collection, leaf |
 | `ASID_ALLOC` | `mm/uspace.rs` | ASID allocation, leaf |
 | `PRIVATE_ALLOC_TABLE` | `ipc/shmem.rs` | MemoryMap allocation records, leaf: blocks are allocated before and freed after the hold |
-| `RUN_QUEUES[N]` | `sched/mod.rs` | Per-CPU, ascending CPU ID order (§3.2) |
+| `RUN_QUEUES[N]` | `sched/mod.rs` | Per-CPU, ascending CPU ID order (§3.2); IRQ-class, the balancer and heartbeat scan A take `THREAD_TABLE` under them (rank table above) |
 | `BOOT_LOG` | `observability/mod.rs` | Boot log ring, leaf; IRQ-class (below) |
 
 
