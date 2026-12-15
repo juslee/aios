@@ -72,6 +72,8 @@ let mut rq_second = RUN_QUEUES[second].lock();
 
 ### 3.3 Global Subsystem Lock Hierarchy
 
+Beyond per-CPU ordering, the kernel maintains a **global lock hierarchy** for subsystem-level locks. The tables below place the process, thread, scheduler, service, IPC, storage, ASID, bench and observability (`BOOT_LOG`) locks (§3.4 covers the memory allocators); the compositor, GPU and input locks are not listed here yet (`just docs-check-all` lists them as undocumented). Test-only locks (e.g., `TEST_CHANNEL`, `PI_TEST_CHANNEL` in `ipc/tests/mod.rs`) are excluded: each is written once in `ipc::tests::init()` before the scheduler starts, then only read by the test threads, and never held while another lock is taken. A thread that holds a lock at position N may only acquire locks at positions > N (increasing position number) — never at position ≤ N.
+
 Each acquisition of an IRQ-class lock masks local IRQs before touching
 CPU-local state. IRQs stay masked until the CPU releases its last guard, even
 if it drops the outer guard before an inner guard. The final release restores
@@ -95,30 +97,83 @@ mask until the suspended caller resumes.
 `IrqSpinLock` checks held ranks in all builds and reports same-stream
 re-entry with the owner-stamp diagnostic. Do not take a non-IRQ lock while
 holding an IRQ-class lock. Drop registrations and thread-table guards before
-beginning operations that need a different order. Timeout checking and load
-balancing take IRQ-class locks with blocking acquisition. Heartbeat scans
+beginning operations that need a different order. Load balancing takes
+IRQ-class locks with blocking acquisition. The timer's timeout checks
+try-lock `NOTIFY_DEADLINES` and `TIMEOUT_QUEUE`, each alone, and skip a busy
+tick; the next tick retries. Heartbeat scans
 retain nonblocking probes to bound their diagnostic overhead. Scan B also
 probes `CHANNEL_TABLE` alone with `try_lock`, the exception for that
 thread-context lock.
 
-**Other subsystem locks** follow the nesting shown in the notes.
+The IRQ-class rows below keep their positions relative to the thread-context locks. Among themselves, the rank table above is authoritative: `IrqSpinLock` enforces it at run time.
+
+**Primary hierarchy** (locks must be acquired in increasing position order; never acquire a lower-numbered lock while holding a higher-numbered one):
+
+| Pos | Lock | Location | Type | Notes |
+|---|---|---|---|---|
+| 1 | `PROCESS_TABLE` | `task/process.rs` | `Mutex<[ProcessControl; 32]>` | Top of hierarchy; a fixed slot per pid, reset in place by install and reap |
+| 2 | `PROCESS_WAITERS` | `task/process.rs` | `Mutex<[Option<ThreadId>; 32]>` | Leaf lock, taken only under `PROCESS_TABLE` (install, `wait_step`, exit step E): nothing is taken under it, and it is never held across `unblock`; the heartbeat scan try-locks it alone (below) |
+| 3 | `THREAD_TABLE` | `task/mod.rs` | `IrqSpinLock<[Option<Thread>; 64]>` | Snapshot under lock, release before acting |
+| 4 | `SERVICE_MANAGER` | `service/mod.rs` | `Mutex<ServiceManager>` | Released before `AUDIT_RING` |
+| 5 | `SHARED_REGION_TABLE` | `ipc/shmem.rs` | `Mutex<[RegionSlot; 64]>` | Nested under `PROCESS_TABLE` by create, map, share, destroy, the revoke cascade, exit step A and the attach check (`check_shared_memory_access`); alone for unmap, exit cleanup and borrows |
+| 6 | `NOTIFICATION_TABLE` | `ipc/notify.rs` | `IrqSpinLock<[Option<NotificationObject>; 64]>` | After `SHARED_REGION_TABLE`; holds both kinds of waiter record, a `notification_wait`'s and an `ipc_select`'s; wakers collect under it and call `unblock` after the release |
+| 7 | `CHANNEL_TABLE` | `ipc/mod.rs` | `Mutex<[ChannelSlot; 128]>` | After `THREAD_TABLE`; nested under `PROCESS_TABLE` by `channel_create` and the revoke cascade's channel collection, never together with `SHARED_REGION_TABLE` |
+| 8 | `TIMEOUT_QUEUE` | `ipc/timeout.rs` | `IrqSpinLock<[Option<TimeoutEntry>; 64]>` | Collect expired, wake outside lock |
+| 9 | `REPLY_SLOTS` | `ipc/timeout.rs` | `Mutex<[Option<ReplySlot>; 64]>` | Per-thread reply slot (buffer, `done`, `cancelled`, the call's `seq`). Taken alone by `ipc_call`, `ipc_reply`, `ipc_cancel` and exit step C, never nested |
+| 10 | `WAKEUP_ERRORS` | `ipc/timeout.rs` | `IrqSpinLock<[i64; 64]>` | Leaf lock, short hold |
+| 11 | `BLOCK_ENGINE` | `storage/block_engine.rs` | `Mutex<Option<BlockEngine>>` | Calls VirtIO internally |
+| 12 | `VIRTIO_BLK` | `drivers/virtio_blk.rs` | `Mutex<Option<VirtioBlk>>` | Bottom of storage stack |
+| 13 | `AUDIT_RING` | `service/mod.rs` | `Mutex<[AuditEntry; 256]>` | Leaf lock, acquired after `SERVICE_MANAGER` release |
+
+**Code evidence** for the ordering:
+
+- `shmem.rs:20` (module doc) — *"Lock ordering: PROCESS_TABLE > SHARED_REGION_TABLE > CHANNEL_TABLE."*
+- `cap/mod.rs:86-87` (`create_with_access`) — *"It nests `CHANNEL_TABLE` or `SHARED_REGION_TABLE` under `PROCESS_TABLE` (both allowed edges), never takes `PROCESS_TABLE`"*.
+- `shmem.rs:742-744` (`shared_memory_share`) — *"Everything after step 1 runs in one `PROCESS_TABLE` hold with `SHARED_REGION_TABLE` nested (an allowed edge), the grant included (`cap::mint_share_token`, on the held table)"*. `shared_memory_map` (`insert_mapping`) and `shared_memory_destroy` take the same pair.
+- `process.rs:341-342` (`exit_channels`, exit step C) — *"Release CHANNEL_TABLE before calling wake_with_error (which acquires WAKEUP_ERRORS + scheduler locks)."*
+- `process.rs:257` (`process_exit`) — *"**E** (`PROCESS_TABLE → PROCESS_WAITERS`)"*; `process_install` and `wait_step` take the same pair, and `PROCESS_WAITERS` is never held across `unblock`.
+- `notify.rs:116-117` — *"Lock ordering: after SHARED_REGION_TABLE, before CHANNEL_TABLE."*
+- `select.rs` (`ipc_select`) — takes `CHANNEL_TABLE` and `NOTIFICATION_TABLE` one source at a time, never together, and neither while its capability check takes `THREAD_TABLE` and `PROCESS_TABLE`.
+- `timeout.rs:159` — *"avoid lock ordering issues (TIMEOUT_QUEUE → THREAD_TABLE)."*
+- `block_engine.rs:133` — *"Lock ordering: BLOCK_ENGINE > VIRTIO_BLK."*
+- `service/mod.rs:105` — *"Drop the manager lock before calling audit_log to avoid potential lock ordering issues."*
+
+```mermaid
+graph TD
+    PT[PROCESS_TABLE] --> PW[PROCESS_WAITERS]
+    PT --> TT[THREAD_TABLE]
+    PT --> SM[SERVICE_MANAGER]
+    TT --> SRT[SHARED_REGION_TABLE]
+    TT --> CT[CHANNEL_TABLE]
+    PT --> SRT
+    PT --> CT
+    SRT --> NT[NOTIFICATION_TABLE]
+    NT --> CT
+    TQ[TIMEOUT_QUEUE] -.->|collect then wake| TT
+    SM --> AR[AUDIT_RING]
+    BE[BLOCK_ENGINE] --> VB[VIRTIO_BLK]
+
+    subgraph Memory Domain
+        SL[SLAB] --> FA[FRAME_ALLOC]
+        SL -.->|early boot| BU[BUDDY]
+    end
+```
+
+**Leaf and utility locks** (not part of the main hierarchy — used in isolation or as leaf locks with no nesting):
 
 | Lock | Location | Notes |
 |---|---|---|
-| `PROCESS_TABLE` | `task/process.rs` | Precedes SHARED_REGION_TABLE |
-| `SHARED_REGION_TABLE` | `ipc/shmem.rs` | Precedes CHANNEL_TABLE. Release before reacquiring PROCESS_TABLE |
-| `CHANNEL_TABLE` | `ipc/mod.rs` | May precede TIMEOUT_QUEUE. Release before cancellation and scheduler wakes |
-| `SERVICE_MANAGER` | `service/mod.rs` | Release before taking AUDIT_RING |
-| `AUDIT_RING` | `service/mod.rs` | Leaf lock |
-| `BLOCK_ENGINE` | `storage/block_engine.rs` | Precedes VIRTIO_BLK |
-| `VIRTIO_BLK` | `drivers/virtio_blk.rs` | Storage leaf lock |
-| `PROCESS_WAITERS` | `task/process.rs` | Process wait/reap, leaf lock |
-| `NOTIFY_RESULTS` | `ipc/notify.rs` | Per-thread notification results, leaf lock |
-| `REPLY_SLOTS` | `ipc/timeout.rs` | Per-thread reply buffer |
-| `ECHO_CHANNEL` | `service/mod.rs` | Test infrastructure, leaf lock |
-| `SAMPLE_BUF` | `bench.rs` | Benchmark data collection, leaf lock |
-| `ASID_ALLOC` | `mm/uspace.rs` | ASID allocation, leaf lock |
-| `PRIVATE_ALLOC_TABLE` | `ipc/shmem.rs` | Allocate and free blocks outside the hold |
+| `CURRENT_THREAD[N]` | `task/mod.rs` | Per-CPU, no cross-CPU acquisition |
+| `NOTIFY_DEADLINES` | `ipc/notify.rs` | Notification and select deadlines, leaf: nothing is taken under it; `check_notification_timeouts` collects the expired threads under it and wakes them after the release |
+| `ECHO_CHANNEL` | `service/mod.rs` | Test infrastructure, leaf |
+| `SAMPLE_BUF` | `bench.rs` | Benchmark data collection, leaf |
+| `ASID_ALLOC` | `mm/uspace.rs` | ASID allocation, leaf |
+| `PRIVATE_ALLOC_TABLE` | `ipc/shmem.rs` | MemoryMap allocation records, leaf: blocks are allocated before and freed after the hold |
+| `RUN_QUEUES[N]` | `sched/mod.rs` | Per-CPU, ascending CPU ID order (§3.2) |
+| `BOOT_LOG` | `observability/mod.rs` | Boot log ring, leaf; IRQ-class (below) |
+
+
+**IRQ-context exceptions for `CHANNEL_TABLE` and `PROCESS_WAITERS` (crash-fix step 1b; capability lifetime).** The IRQ path takes only IRQ-class locks, with two exceptions. The heartbeat scans that CPU 0's timer tick runs take `CHANNEL_TABLE` and, when a thread is blocked in `process_wait`, `PROCESS_WAITERS`, both `spin::Mutex`, but only with `try_lock`, each alone, and release each before the next table. A try-lock never waits, so it cannot deadlock: when a table is busy, the scan is skipped and counted (`skipb`). Heartbeat scans take the IRQ-class locks with `try_lock_quiet` only.
 
 ### 3.4 Memory Allocator Locks
 
