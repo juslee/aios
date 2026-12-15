@@ -185,8 +185,7 @@ pub fn check_timeouts() {
 // ---------------------------------------------------------------------------
 
 pub fn current_thread_id() -> Option<ThreadId> {
-    let cpu = crate::arch::aarch64::exceptions::core_id() as usize;
-    *crate::task::CURRENT_THREAD[cpu].lock()
+    crate::task::current_thread_id()
 }
 
 // ---------------------------------------------------------------------------

@@ -209,11 +209,7 @@ pub fn try_load_balance() {
     let mut min_depth = usize::MAX;
 
     for (cpu, rq_lock) in RUN_QUEUES.iter().enumerate().take(online) {
-        // Use try_lock to avoid contention from IRQ context.
-        let depth = match rq_lock.try_lock() {
-            Some(rq) => rq.total_depth(),
-            None => continue,
-        };
+        let depth = rq_lock.lock().total_depth();
         if depth > max_depth {
             max_depth = depth;
             max_cpu = cpu;
@@ -224,10 +220,7 @@ pub fn try_load_balance() {
         }
     }
 
-    // Only migrate if difference > 1. `saturating_add`: when every try_lock
-    // above failed (the heartbeat scan holds all the queues), min_depth is
-    // still usize::MAX and `+ 1` would overflow; this returns instead. With
-    // any queue read, the result is the same as `+ 1`.
+    // Only migrate if the queue depths differ by more than one.
     if max_depth <= min_depth.saturating_add(1) || max_cpu == min_cpu {
         return;
     }
@@ -239,14 +232,8 @@ pub fn try_load_balance() {
         (min_cpu, max_cpu)
     };
 
-    let mut rq_first = match RUN_QUEUES[first].try_lock() {
-        Some(rq) => rq,
-        None => return,
-    };
-    let mut rq_second = match RUN_QUEUES[second].try_lock() {
-        Some(rq) => rq,
-        None => return,
-    };
+    let mut rq_first = RUN_QUEUES[first].lock();
+    let mut rq_second = RUN_QUEUES[second].lock();
 
     // Determine source and destination from the locked queues.
     let (src, dst) = if first == max_cpu {
@@ -271,13 +258,6 @@ pub fn try_load_balance() {
             } else {
                 tripwire::bump_masked(Key::Enqfull, 0);
             }
-            crate::kinfo!(
-                Sched,
-                "Load balance: migrated tid={} from CPU {} to CPU {}",
-                tid.0,
-                max_cpu,
-                min_cpu
-            );
         } else {
             // Put it back — thread is pinned.
             src.normal.push_back(tid);
