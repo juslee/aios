@@ -970,7 +970,7 @@ impl CompositorRequest {
         let mut r = Self::zeroed();
         r.command = CompositorCommand::AttachBuffer as u32;
         r.surface_id = surface_id.0;
-        r.shmem_id = shmem_id.0;
+        r.shmem_id = shmem_id.raw();
         match damage {
             DamageRegion::Empty => {
                 r.damage_tag = 0;
@@ -1031,7 +1031,7 @@ pub const fn effective_channel(client_channel: u64, service_channel: ChannelId) 
     if client_channel == 0 {
         service_channel
     } else {
-        ChannelId(client_channel as u32)
+        ChannelId::from_raw(client_channel as u32)
     }
 }
 
@@ -1258,7 +1258,7 @@ impl CompositorEvent {
         let mut e = Self::zeroed();
         e.tag = CompositorEventTag::BufferReleased as u32;
         e.surface_id = surface.0;
-        e.shmem_id = shmem_id.0;
+        e.shmem_id = shmem_id.raw();
         e
     }
 
@@ -3351,7 +3351,7 @@ mod tests {
     fn attach_buffer_factory_full_damage() {
         let req = CompositorRequest::attach_buffer(
             SurfaceId(7),
-            SharedMemoryId(3),
+            SharedMemoryId::from_raw(3),
             DamageRegion::FullSurface,
         );
         assert_eq!(req.command, CompositorCommand::AttachBuffer as u32);
@@ -3368,7 +3368,8 @@ mod tests {
             width: 100,
             height: 50,
         };
-        let req = CompositorRequest::attach_buffer(SurfaceId(7), SharedMemoryId(3), region);
+        let req =
+            CompositorRequest::attach_buffer(SurfaceId(7), SharedMemoryId::from_raw(3), region);
         assert_eq!(req.damage_tag, 2);
         assert_eq!(req.decode_damage(), region);
     }
@@ -3382,24 +3383,24 @@ mod tests {
 
     #[test]
     fn effective_channel_zero_falls_back_to_service() {
-        let svc = ChannelId(1);
+        let svc = ChannelId::from_raw(1);
         assert_eq!(effective_channel(0, svc), svc);
     }
 
     #[test]
     fn effective_channel_nonzero_returns_client_channel() {
-        let svc = ChannelId(1);
-        assert_eq!(effective_channel(7, svc), ChannelId(7));
+        let svc = ChannelId::from_raw(1);
+        assert_eq!(effective_channel(7, svc), ChannelId::from_raw(7));
     }
 
     #[test]
     fn effective_channel_truncates_high_bits() {
         // Upper 32 bits of `client_channel` are reserved for future
         // endpoint encoding; the current ChannelId is u32 so we narrow.
-        let svc = ChannelId(1);
+        let svc = ChannelId::from_raw(1);
         assert_eq!(
             effective_channel(0xFFFF_FFFF_0000_002A, svc),
-            ChannelId(0x0000_002A)
+            ChannelId::from_raw(0x0000_002A)
         );
     }
 

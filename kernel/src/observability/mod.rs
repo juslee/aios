@@ -377,18 +377,18 @@ fn cpu0_draining() -> bool {
 
 /// The panic handler's drain: print what the log rings hold, on CPU 0 only.
 ///
-/// Calls `drain_logs` until a call prints fewer than `DRAIN_BATCH_SIZE`
+/// Drains until a call prints fewer than `DRAIN_BATCH_SIZE`
 /// lines (a call can print more than that, see there), at most
 /// `PANIC_DRAIN_CALLS` times. Does nothing on CPUs 1–3, which are not the
 /// rings' consumer, and nothing while CPU 0 is inside another drain
 /// ([`cpu0_draining`]). The caller has masked IRQs for good. Post-fatal: it
-/// formats with `core::fmt`, and `drain_logs` only try-locks BOOT_LOG.
+/// formats with `core::fmt` and skips capture to BOOT_LOG.
 pub fn drain_logs_after_panic() {
     if current_core_id() != 0 || cpu0_draining() {
         return;
     }
     for _ in 0..PANIC_DRAIN_CALLS {
-        if drain_logs() < DRAIN_BATCH_SIZE {
+        if drain_rings(false) < DRAIN_BATCH_SIZE {
             break;
         }
     }
@@ -397,8 +397,8 @@ pub fn drain_logs_after_panic() {
 /// Drain the per-core log rings and write formatted entries to UART,
 /// DRAIN_BATCH_SIZE lines per call plus what that doc lists past the limit.
 /// Also captures to BootLogBuffer for GPU text rendering when capture is enabled.
-/// Called from the timer tick handler, boot-time flushes and the scheduler's
-/// `pc=0` check. Must NOT call klog! (re-entrancy).
+/// Called from the timer tick handler and boot-time flushes. Must NOT call
+/// klog! (re-entrancy).
 ///
 /// A head entry and its continuation print as one line. The producer never
 /// splits a pair, so a head without its continuation, or a continuation
@@ -426,7 +426,7 @@ pub fn drain_logs() -> usize {
     if let Some(flag) = flag {
         flag.store(true, Ordering::Relaxed);
     }
-    let drained = drain_rings();
+    let drained = drain_rings(true);
     if let Some(flag) = flag {
         flag.store(false, Ordering::Relaxed);
     }
@@ -435,7 +435,7 @@ pub fn drain_logs() -> usize {
 
 /// `drain_logs`'s body: drain the rings round-robin and return the lines
 /// printed.
-fn drain_rings() -> usize {
+fn drain_rings(capture: bool) -> usize {
     use crate::arch::aarch64::uart::UartWriter;
     use core::fmt::Write;
 
@@ -450,7 +450,7 @@ fn drain_rings() -> usize {
         // cannot be put back.
         let mut pending = None;
         while drained < DRAIN_BATCH_SIZE || pending.is_some() {
-            let Some(line) = next_log_line(&mut pending, || pop_entry(ring, core)) else {
+            let Some(line) = next_log_line(&mut pending, || pop_entry(ring, core, capture)) else {
                 break;
             };
             let entry = &line.first;
@@ -470,7 +470,7 @@ fn drain_rings() -> usize {
             );
             let _ = line.write_message(&mut lb);
             let line_len = lb.len();
-            emit_drained_line(&mut w, &line_storage[..line_len]);
+            emit_drained_line(&mut w, &line_storage[..line_len], capture);
 
             drained += 1;
         }
@@ -481,17 +481,17 @@ fn drain_rings() -> usize {
 /// Pop the next entry of `ring`, the ring of core `core`. When the ring
 /// dropped messages at this point, their count comes first and is printed
 /// here, before the entry, where the loss happened in the log.
-fn pop_entry(ring: &LogRing, core: usize) -> Option<LogEntry> {
+fn pop_entry(ring: &LogRing, core: usize, capture: bool) -> Option<LogEntry> {
     loop {
         match ring.pop()? {
             RingItem::Entry(entry) => return Some(entry),
-            RingItem::Dropped(count) => report_dropped(core, count),
+            RingItem::Dropped(count) => report_dropped(core, count, capture),
         }
     }
 }
 
 /// Print the `[log] core N: K messages dropped (ring full)` line.
-fn report_dropped(core: usize, count: u32) {
+fn report_dropped(core: usize, count: u32, capture: bool) {
     use core::fmt::Write;
 
     let mut line_storage = [0u8; MAX_LINE_LEN];
@@ -505,13 +505,14 @@ fn report_dropped(core: usize, count: u32) {
     emit_drained_line(
         &mut crate::arch::aarch64::uart::UartWriter,
         &line_storage[..line_len],
+        capture,
     );
 }
 
 /// Write one formatted drain line to the UART, then capture it to the boot
 /// log buffer. A line cut at MAX_LINE_LEN inside a character prints up to
 /// the last whole character.
-fn emit_drained_line(w: &mut crate::arch::aarch64::uart::UartWriter, line: &[u8]) {
+fn emit_drained_line(w: &mut crate::arch::aarch64::uart::UartWriter, line: &[u8], capture: bool) {
     use core::fmt::Write;
 
     let line_str = match core::str::from_utf8(line) {
@@ -520,7 +521,9 @@ fn emit_drained_line(w: &mut crate::arch::aarch64::uart::UartWriter, line: &[u8]
     };
     let _ = w.write_str(line_str);
     let _ = w.write_str("\n");
-    capture_to_boot_log(line);
+    if capture {
+        capture_to_boot_log(line);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -608,23 +611,21 @@ impl fmt::Write for LineBuf<'_> {
 }
 
 /// Capture a formatted log line to `BOOT_LOG` if capture is enabled.
-/// Uses `try_lock()` to avoid deadlock in IRQ context (timer tick handler).
+/// The lock masks local IRQs in both thread context and the timer handler.
 fn capture_to_boot_log(line: &[u8]) {
     if !BOOT_LOG_CAPTURE.load(Ordering::Relaxed) {
         return;
     }
-    if let Some(mut guard) = BOOT_LOG.try_lock() {
-        guard.push_line(line);
-    }
+    BOOT_LOG.lock().push_line(line);
 }
 
 /// Retrieve boot log lines for GPU text rendering.
 ///
-/// Disables capture BEFORE locking to prevent IRQ-context deadlock,
+/// Disables capture before locking,
 /// then copies the most recent lines to the caller's buffers.
 /// Returns the number of lines copied.
 pub fn take_boot_log(out_lines: &mut [[u8; MAX_LINE_LEN]], out_lens: &mut [u8]) -> usize {
-    // Disable capture FIRST — prevents timer tick drain_logs from locking.
+    // Stop adding timer-drained records to this boot-only buffer.
     BOOT_LOG_CAPTURE.store(false, Ordering::Release);
 
     let guard = BOOT_LOG.lock();

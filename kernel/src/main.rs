@@ -369,7 +369,7 @@ pub extern "C" fn kernel_main(boot_info_ptr: u64) -> ! {
     observability::drain_logs();
 
     // Tripwire self-test (feature `tripwire-selftest`, off by default): a
-    // thread on CPU 0 that makes the next tick panic with `lock re-entry:`.
+    // thread on CPU 0 that tests the `lock re-entry:` diagnostic.
     #[cfg(feature = "tripwire-selftest")]
     {
         sync::selftest::init();
@@ -431,12 +431,12 @@ static PANICKING: [AtomicBool; smp::MAX_CORES] = [const { AtomicBool::new(false)
 /// 2. A panic inside the handler on the same CPU halts at once.
 /// 3. `PANIC: <info>`, unchanged: the soak harness keys on it and captures
 ///    the message on the next line.
-/// 4. The `[panic]` line and a full `[tripwire] v=1 src=panic` line
+/// 4. The `[panic]` line and a full `[tripwire] v=2 src=panic` line
 ///    (`tripwire::print_panic_report`).
 /// 5. On CPU 0, drain the log rings (`observability::drain_logs_after_panic`).
 /// 6. Halt with `wfe`.
 ///
-/// It takes no lock (the drain only try-locks BOOT_LOG), allocates nothing
+/// It takes no lock, allocates nothing
 /// and calls no `klog!`.
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {

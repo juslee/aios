@@ -454,6 +454,10 @@ fn write_icc_eoir1_el1(intid: u32) {
 /// Reads the interrupt ID, dispatches to the appropriate handler,
 /// and signals end of interrupt. Does not require an InterruptController
 /// instance — uses direct system register access.
+///
+/// Never switches threads: the entry stub calls `irq_exit` next, the one
+/// preemption point (crash-fix ADR F2), which also relabels this CPU back
+/// to thread context.
 #[no_mangle]
 extern "C" fn irq_handler_el1() {
     // Label this CPU IRQ context for the tripwire (counts `nest` if it was
@@ -464,7 +468,6 @@ extern "C" fn irq_handler_el1() {
 
     // Spurious interrupt (no pending IRQ).
     if intid >= 1020 {
-        tripwire::irq_leave();
         return;
     }
 
@@ -479,21 +482,4 @@ extern "C" fn irq_handler_el1() {
     }
 
     write_icc_eoir1_el1(intid);
-
-    // Timer-driven preemption: when the tick set NEED_RESCHED,
-    // check_preemption() calls schedule() here, after EOIR and before the
-    // entry stub's eret, and schedule() may switch to another thread. The
-    // interrupted thread keeps its IRQ entry frame on its own stack and
-    // comes back through this path when it is resumed, possibly on another
-    // CPU. The stub restores x0-x18, x29 and x30 only. It keeps a copy of
-    // ELR_EL1 and SPSR_EL1 from entry just to count a difference
-    // (`irq_frame_check`: `elrmm`, `spsrmm`); the eret uses whatever the
-    // last exception on the resuming CPU left in the system registers: the
-    // interrupted thread's values only if no other exception was taken on
-    // that CPU in between (crash-fix ADR, H1).
-    tripwire::irq_preempt_check();
-    crate::sched::check_preemption();
-
-    // Back to thread context, on the CPU this thread returns on.
-    tripwire::irq_leave();
 }

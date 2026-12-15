@@ -146,7 +146,7 @@ fn compositor_loop() -> ! {
         crate::sched::thread_yield();
     };
 
-    crate::kinfo!(Compositor, "Compositor: started, channel={}", ch.0);
+    crate::kinfo!(Compositor, "Compositor: started, channel={}", ch);
 
     let display = virtio_gpu::display_info().unwrap_or_else(DisplayInfo::default);
     let mut state = CompositorState::new(ch, display);
@@ -229,18 +229,8 @@ fn compositor_loop() -> ! {
         present_frame_if_due(&mut state);
     }
 
-    // Mark ourselves dead and yield forever (matches GPU Service exit path).
-    let cpu = crate::arch::aarch64::exceptions::core_id() as usize;
-    let my_tid = { *crate::task::CURRENT_THREAD[cpu].lock() };
-    if let Some(tid) = my_tid {
-        let mut table = crate::task::THREAD_TABLE.lock();
-        if let Some(thread) = &mut table[tid.0 as usize] {
-            thread.sched.state = crate::task::ThreadState::Dead;
-        }
-    }
-    loop {
-        crate::sched::thread_yield();
-    }
+    // The channel is gone: end this thread.
+    crate::sched::exit_current()
 }
 
 // ---------------------------------------------------------------------------
@@ -383,27 +373,45 @@ fn present_frame(state: &mut CompositorState) -> Result<(), GpuError> {
     let mut snapshot_buf = [surface::Surface::SENTINEL; shared::compositor::MAX_SURFACES];
     let surface_count = snapshot_visible_surfaces(&mut snapshot_buf);
 
-    let (back_resource_id, back_width, back_height) = {
-        let back = state
-            .back_buffer
-            .as_mut()
-            .ok_or(GpuError::InvalidResource)?;
+    // Borrow each surface's region for this frame (`ipc/shmem.rs`: EL1
+    // dereferences region memory only under a borrow), and release every
+    // borrow once composition is done. Each borrow takes
+    // SHARED_REGION_TABLE alone, after the snapshot dropped SURFACE_TABLE.
+    let mut borrows: [Option<crate::ipc::shmem::RegionBorrow>; shared::compositor::MAX_SURFACES] =
+        core::array::from_fn(|_| None);
+    for (slot, s) in borrows.iter_mut().zip(&snapshot_buf[..surface_count]) {
+        if let Some(id) = s.shmem_id {
+            *slot = crate::ipc::shmem::region_borrow(s.owner_pid, id).ok();
+        }
+    }
+
+    let composed = state.back_buffer.as_mut().map(|back| {
         let resource_id = back.resource_id;
         let width = back.width;
         let height = back.height;
         let back_pixels = framebuffer_slice(back);
+        let surfaces = &snapshot_buf[..surface_count];
         render::compose_frame(
             back_pixels,
             width,
             height,
-            &snapshot_buf[..surface_count],
+            surfaces,
             &mut frame_damage,
             clear_first,
             render::DEFAULT_CLEAR_COLOR,
-            resolve_surface_pixels,
+            |s| {
+                let idx = surfaces.iter().position(|t| t.id == s.id)?;
+                resolve_surface_pixels(s, borrows[idx].as_ref()?)
+            },
         );
         (resource_id, width, height)
-    };
+    });
+    for slot in borrows.iter_mut() {
+        if let Some(b) = slot.take() {
+            crate::ipc::shmem::region_release(b);
+        }
+    }
+    let (back_resource_id, back_width, back_height) = composed.ok_or(GpuError::InvalidResource)?;
 
     state.damage = frame_damage;
     state.needs_initial_clear = false;
@@ -450,46 +458,36 @@ fn snapshot_visible_surfaces(
     count
 }
 
-/// Resolve a surface's `shmem_id` to a direct-map pixel slice.
+/// Resolve a surface's borrowed region to a direct-map pixel slice.
 ///
-/// Used by `compose_frame` as the per-surface buffer accessor. Returns
-/// `None` when the surface has no buffer attached (still in `Created`/
-/// `Configured` state) or when the shmem region has been destroyed.
+/// Used by `compose_frame` (through `present_frame`'s closure) as the
+/// per-surface buffer accessor. `present_frame` borrows every snapshot
+/// surface's region before composing and releases the borrows after, so
+/// this takes no lock. Returns `None` when the region is smaller than the
+/// surface.
 ///
-/// Acquires `SHARED_REGION_TABLE` briefly via `region_dmap_addr` /
-/// `region_size`. Lock ordering: `SHARED_REGION_TABLE` ranks above
-/// `SURFACE_TABLE`; the compose path drops `SURFACE_TABLE` (the
-/// snapshot loop) before reaching this resolver, so the order is
-/// honored.
-///
-/// The slice's lifetime is tied to the input `&Surface` borrow, but
-/// the underlying memory is the kernel's permanent direct map — which
-/// outlives every caller. The lifetime tightening is purely for
-/// compose_frame's signature.
-fn resolve_surface_pixels(s: &surface::Surface) -> Option<&[u32]> {
-    let id = s.shmem_id?;
-    let va = crate::ipc::shmem::region_dmap_addr(id)?;
-    let bytes = crate::ipc::shmem::region_size(id)?;
-    let pixels = bytes / 4;
+/// The slice is tied to `s` for `compose_frame`'s closure signature; the
+/// memory stays valid while the `RegionBorrow` is held, which `present_frame`
+/// releases only after `compose_frame` returns.
+fn resolve_surface_pixels<'s>(
+    s: &'s surface::Surface,
+    borrow: &crate::ipc::shmem::RegionBorrow,
+) -> Option<&'s [u32]> {
+    let pixels = borrow.len() / 4;
     let need = (s.width as usize) * (s.height as usize);
     if pixels < need {
         return None;
     }
-    // SAFETY: `va` is the kernel direct-map address of the shmem
-    // region's backing pages. The direct map is RW+XN and permanent
-    // for the lifetime of the kernel; shmem regions are never
-    // physically freed once allocated (M26 has no shmem teardown
-    // path). The returned slice is valid until shmem-region teardown,
-    // which never happens in M26.
-    // Maintained by: shmem subsystem holds the pages until process
-    // teardown, which doesn't happen for kernel-side test app or
-    // shell surfaces in M26.
-    // Violation: a freed shmem id would yield a stale pointer; the
-    // dmap lookup above already returns None for unknown ids, so the
-    // primary invariant is that `region_id` not be reused while a
-    // surface still references it (shmem_id allocation is monotonic
-    // — never reused).
-    let slice = unsafe { core::slice::from_raw_parts(va as *const u32, pixels) };
+    // SAFETY: `borrow.addr()` is the kernel direct-map address of the
+    // region's first byte and `[addr, addr + len)` stays allocated while
+    // the borrow is held (`ipc/shmem.rs`, `RegionBorrow`). The direct map
+    // is RW+XN; `pixels` u32s fit in `len` bytes.
+    // Maintained by: `present_frame` holds the borrow across
+    // `compose_frame` and releases it only after; the slice cannot outlive
+    // `compose_frame`, which holds it only for one surface's blit.
+    // Violation: releasing the borrow while the slice is live could let
+    // a destroyed region's frames be reused under the compositor's reads.
+    let slice = unsafe { core::slice::from_raw_parts(borrow.addr() as *const u32, pixels) };
     Some(slice)
 }
 
@@ -715,31 +713,25 @@ pub static COMPOSITOR_CHANNEL: Mutex<Option<ChannelId>> = Mutex::new(None);
 /// Lock ordering (M25 chain — extends the M24 invariant with the
 /// window-manager mutexes):
 /// `PROCESS_TABLE > SHARED_REGION_TABLE > NOTIFICATION_TABLE >
-/// CHANNEL_TABLE > SELECT_WAITERS > BLOCK_ENGINE > WINDOW_Z_ORDER >
-/// DRAG_STATE > SURFACE_TABLE > {VIRTIO_BLK, VIRTIO_GPU, VIRTIO_INPUT}`.
+/// CHANNEL_TABLE > BLOCK_ENGINE > WINDOW_Z_ORDER > DRAG_STATE >
+/// SURFACE_TABLE > {VIRTIO_BLK, VIRTIO_GPU, VIRTIO_INPUT}`.
 /// `FOCUS_MANAGER`, `CURSOR_POS`, and `TITLE_FONT` are leaf-independent
 /// (alongside `INPUT_QUEUE` / `PENDING_POINTER`) — never co-held with
 /// `SURFACE_TABLE` or any of the chain rungs above. Each declaration
 /// site documents its position with a `// Lock ordering:` comment.
 pub fn init_compositor() {
     use crate::cap;
-    use crate::task::process::{KernelResourceLimits, ProcessControl, PROCESS_TABLE};
+    use crate::task::process::{process_install, KernelResourceLimits};
     use crate::task::{CpuSet, SchedulerClass, Thread, ThreadId};
 
     // --- Create Process 10: compositor ---
-    {
-        let mut procs = PROCESS_TABLE.lock();
-        let mut name = [0u8; 32];
-        name[..10].copy_from_slice(b"compositor");
-        procs[10] = Some(ProcessControl {
-            pid: ProcessId(10),
-            address_space: None,
-            resource_limits: KernelResourceLimits::native(),
-            cap_table: cap::CapabilityTable::new(),
-            thread_ids: [None; 16],
-            name,
-        });
-    }
+    process_install(
+        ProcessId(10),
+        None,
+        b"compositor",
+        KernelResourceLimits::native(),
+    )
+    .expect("process 10 install");
 
     // Grant capabilities to the compositor process.
     let _ = cap::grant_to_process(ProcessId(10), shared::Capability::ChannelCreate, true);
@@ -803,7 +795,7 @@ pub fn init_compositor() {
     crate::kinfo!(
         Compositor,
         "Compositor service initialized (pid=10, ch={})",
-        ch.0
+        ch
     );
 }
 
@@ -966,10 +958,33 @@ fn handle_create_surface(
     }
 }
 
+/// Attach the client's region `req.shmem_id` to its surface. The region id
+/// comes from the client's message and ids are not secret, so the client
+/// must hold a live SharedMemoryAccess for it and the region must exist
+/// (`cap::check_shared_memory_access`, capability-lifetime ADR §4) before
+/// the surface records it; on EPERM, EPIPE or EINVAL the reply is the
+/// zeroed error event. Called with no compositor lock held: the check takes
+/// PROCESS_TABLE, which ranks above every compositor mutex.
+///
+/// An EPERM refusal is not logged here: the check itself logs `denied
+/// SharedMemoryAccess` for a missing token. EPIPE and EINVAL are.
 fn handle_attach_buffer(req: &CompositorRequest, owner_pid: ProcessId) -> CompositorEvent {
     let id = SurfaceId(req.surface_id);
     let damage = req.decode_damage();
-    let shmem = SharedMemoryId(req.shmem_id);
+    let shmem = SharedMemoryId::from_raw(req.shmem_id);
+    if let Err(code) = crate::cap::check_shared_memory_access(owner_pid, shmem) {
+        if code != crate::syscall::IpcError::Eperm as i64 {
+            crate::kwarn!(
+                Compositor,
+                "Compositor: AttachBuffer surface={} pid={} region={} refused: {}",
+                id.0,
+                owner_pid.0,
+                shmem,
+                code
+            );
+        }
+        return CompositorEvent::zeroed();
+    }
     match surface::surface_attach_buffer(id, shmem, damage, owner_pid) {
         Ok(()) => CompositorEvent::buffer_released(id, shmem),
         Err(e) => {

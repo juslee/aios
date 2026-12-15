@@ -14,6 +14,15 @@
 /// returns. Keep `f` short: it delays the timer tick on this CPU.
 #[inline]
 pub fn with_irqs_masked<R>(f: impl FnOnce() -> R) -> R {
+    let saved = mask_irqs();
+    let result = f();
+    restore_daif(saved);
+    result
+}
+
+/// Return the previous DAIF state and mask IRQs.
+#[inline]
+pub(crate) fn mask_irqs() -> u64 {
     let saved: u64;
     // SAFETY: Reading DAIF and setting DAIF.I are permitted at EL1. Only
     // kernel code calls this, and all kernel code runs at EL1: EL0 code
@@ -33,7 +42,12 @@ pub fn with_irqs_masked<R>(f: impl FnOnce() -> R) -> R {
             options(nostack)
         );
     }
-    let result = f();
+    saved
+}
+
+/// Restore the DAIF value obtained from [`mask_irqs`].
+#[inline]
+pub(crate) fn restore_daif(saved: u64) {
     // SAFETY: `saved` is the DAIF value read on entry at EL1, so writing it
     // back restores exactly the caller's mask state: IRQs stay masked for a
     // caller that entered masked. This function is the only writer of
@@ -44,5 +58,4 @@ pub fn with_irqs_masked<R>(f: impl FnOnce() -> R) -> R {
     unsafe {
         core::arch::asm!("msr DAIF, {saved}", saved = in(reg) saved, options(nostack));
     }
-    result
 }

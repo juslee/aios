@@ -34,7 +34,7 @@ use shared::ipc::{ChannelId, MAX_MESSAGE_SIZE};
 use shared::Capability;
 
 use crate::compositor::text::{draw_text_clipped, TITLE_GLYPH_WIDTH};
-use crate::ipc::shmem::{region_dmap_addr, region_size, shared_memory_create};
+use crate::ipc::shmem::{region_borrow, shared_memory_create, shared_memory_map};
 use crate::mm::pgtable::VmFlags;
 use crate::task::process::ProcessId;
 use crate::task::{ThreadId, ThreadState};
@@ -88,22 +88,20 @@ const CALL_TIMEOUT_TICKS: u64 = 1000; // 1 second
 /// as `gpu::service::init_gpu_service` and `compositor::service::init_compositor`.
 pub fn spawn_test_app() {
     use crate::cap;
-    use crate::task::process::{KernelResourceLimits, ProcessControl, PROCESS_TABLE};
+    use crate::task::process::{process_install, KernelResourceLimits};
     use crate::task::{CpuSet, SchedulerClass, Thread};
 
     // --- Allocate Process 11: test-app ---
+    if process_install(
+        TEST_APP_PID,
+        None,
+        b"test-app",
+        KernelResourceLimits::native(),
+    )
+    .is_err()
     {
-        let mut procs = PROCESS_TABLE.lock();
-        let mut name = [0u8; 32];
-        name[..8].copy_from_slice(b"test-app");
-        procs[TEST_APP_PID.0 as usize] = Some(ProcessControl {
-            pid: TEST_APP_PID,
-            address_space: None,
-            resource_limits: KernelResourceLimits::native(),
-            cap_table: cap::CapabilityTable::new(),
-            thread_ids: [None; 16],
-            name,
-        });
+        crate::kwarn!(Compositor, "test-app: process 11 install failed");
+        return;
     }
 
     // Grant the minimum capability set — no GPU MMIO, no DisplayControl,
@@ -186,8 +184,12 @@ fn exit_thread() -> ! {
 /// `Err(reason)` for clean shutdowns (CloseRequested or fatal IPC error).
 fn run_test_app() -> Result<(), &'static str> {
     // --- 1. Create the per-client receive channel ---
-    let my_channel =
-        crate::ipc::channel_create(TEST_APP_TID).map_err(|_| "channel_create failed")?;
+    // `channel_create` resolves the creator through THREAD_TABLE, so it
+    // needs this thread's real table index, not the `TEST_APP_TID` debug
+    // label (0xC00, past MAX_THREADS).
+    let my_tid = crate::task::current_thread_id().ok_or("no current thread")?;
+    let (my_channel, _my_access) =
+        crate::ipc::channel_create(my_tid).map_err(|_| "channel_create failed")?;
     // The compositor process needs ChannelAccess(my_channel) so it can
     // ipc_send events back to us. Grant it now (we hold the create cap
     // so this transitive grant is authorized).
@@ -208,8 +210,8 @@ fn run_test_app() -> Result<(), &'static str> {
     crate::kinfo!(
         Compositor,
         "test-app: my_ch={} compositor_ch={}",
-        my_channel.0,
-        compositor_channel.0
+        my_channel.raw(),
+        compositor_channel.raw()
     );
 
     // --- 3. Send CreateSurface, receive Configure ---
@@ -219,7 +221,7 @@ fn run_test_app() -> Result<(), &'static str> {
         b"test-app",
         SurfaceLayer::Normal,
         SurfaceContentType::Generic,
-        my_channel.0 as u64,
+        my_channel.raw() as u64,
     );
     let surface_id = call_create_surface(compositor_channel, &create_req)?;
     crate::kinfo!(
@@ -231,17 +233,24 @@ fn run_test_app() -> Result<(), &'static str> {
     // --- 4. Allocate a shmem buffer and seed initial content ---
     let pixel_count = (APP_WIDTH as usize) * (APP_HEIGHT as usize);
     let byte_count = pixel_count * BYTES_PER_PIXEL;
-    let shmem_id = shared_memory_create(
-        TEST_APP_PID,
-        byte_count,
-        VmFlags::READ.union(VmFlags::WRITE),
-    )
-    .map_err(|_| "shmem_create failed")?;
-    let buffer_va = region_dmap_addr(shmem_id).ok_or("region_dmap_addr returned None")?;
-    let buffer_bytes = region_size(shmem_id).ok_or("region_size returned None")?;
-    if buffer_bytes < byte_count {
+    let flags = VmFlags::READ.union(VmFlags::WRITE);
+    let (shmem_id, _shmem_access) =
+        shared_memory_create(TEST_APP_PID, byte_count, flags).map_err(|_| "shmem_create failed")?;
+    // Map it (the creator's minted SharedMemoryAccess authorises this) so
+    // the test app, and the compositor on its behalf, can borrow it.
+    shared_memory_map(TEST_APP_PID, shmem_id, flags).map_err(|_| "shmem_map failed")?;
+    // The test app writes through the direct map only under a borrow
+    // (ipc/shmem.rs). It holds this one for the rest of its life and never
+    // releases it: the thread never returns, and a borrow never released
+    // only keeps the frames allocated, which is what the writes need.
+    let borrow = region_borrow(TEST_APP_PID, shmem_id).map_err(|_| "region_borrow failed")?;
+    let buffer_va = borrow.addr();
+    if borrow.len() < byte_count {
+        crate::ipc::shmem::region_release(borrow);
         return Err("shmem region too small");
     }
+    // Never released (above): `RegionBorrow` has no `Drop`, so it stays
+    // counted after this scope ends.
 
     // Persistent state: the typed-character buffer (appended on each
     // keypress).

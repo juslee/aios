@@ -34,8 +34,6 @@ use crate::compositor::surface::{
 };
 use crate::compositor::text::{draw_text_clipped, TITLE_GLYPH_HEIGHT, TITLE_GLYPH_WIDTH};
 use crate::compositor::window::fill_rect;
-use crate::ipc::shmem::{region_dmap_addr, region_size, shared_memory_create};
-use crate::mm::pgtable::VmFlags;
 use crate::task::process::ProcessId;
 
 use super::ShellError;
@@ -206,19 +204,11 @@ pub(super) fn init(display_width: u32, display_height: u32) -> Result<(), ShellE
     let byte_count = pixel_count * BYTES_PER_PIXEL;
 
     // Step 2: shmem.
-    let shmem_id = shared_memory_create(
-        ProcessId(10),
-        byte_count,
-        VmFlags::READ.union(VmFlags::WRITE),
-    )
-    .map_err(|_| ShellError::ShmemCreate)?;
-
-    let buffer_va = region_dmap_addr(shmem_id).ok_or(ShellError::ShmemCreate)?;
-    let buffer_bytes = region_size(shmem_id).ok_or(ShellError::ShmemCreate)?;
-    let buffer_pixels = buffer_bytes / BYTES_PER_PIXEL;
-    if buffer_pixels < pixel_count {
-        return Err(ShellError::ShmemCreate);
-    }
+    // `alloc_shell_buffer` maps the region and holds a kernel borrow of
+    // it for the boot, so the direct-map address stays valid; it returns
+    // only once the region holds at least `byte_count` bytes.
+    let (shmem_id, buffer_va) = super::alloc_shell_buffer(byte_count)?;
+    let buffer_pixels = pixel_count;
 
     // SAFETY: `buffer_va` is the direct-map address of a freshly allocated
     // shmem region of `byte_count` bytes (verified above). The slice
@@ -412,7 +402,8 @@ pub(super) fn tick(now_ms: u64) {
     ws.cached_snapshot = snapshot;
     ws.needs_first_render = false;
 
-    // SAFETY: `buffer_va` was captured at init from `region_dmap_addr`;
+    // SAFETY: `buffer_va` was captured at init from `alloc_shell_buffer`,
+    // which holds a kernel borrow of the region for the boot;
     // shmem regions are never freed for compositor-internal surfaces, so
     // the address remains valid for the lifetime of the kernel. Slice
     // length is bounded by `buffer_pixels` (sized at init).

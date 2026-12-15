@@ -39,6 +39,43 @@ pub enum ShellError {
     NoDisplay,
 }
 
+/// Allocate a backing buffer of at least `byte_count` bytes for a shell
+/// surface, owned and mapped by the compositor (process 10). Returns the
+/// region id and its direct-map address.
+///
+/// The shell writes through the direct map, which `ipc/shmem.rs` allows
+/// only under a `RegionBorrow`. Shell surfaces live for the whole boot, so
+/// the borrow taken here is never released: that only keeps the frames
+/// allocated, which is what the renderer's writes need.
+///
+/// Takes `SHARED_REGION_TABLE` (create, map, borrow), each alone, before
+/// any surface call, so `SHARED_REGION_TABLE > SURFACE_TABLE` holds.
+pub(super) fn alloc_shell_buffer(
+    byte_count: usize,
+) -> Result<(shared::ipc::SharedMemoryId, usize), ShellError> {
+    use crate::ipc::shmem::{
+        region_borrow, region_release, shared_memory_create, shared_memory_map,
+    };
+    use crate::mm::pgtable::VmFlags;
+    use crate::task::process::ProcessId;
+
+    let pid = ProcessId(10);
+    let flags = VmFlags::READ.union(VmFlags::WRITE);
+    // The creator's minted SharedMemoryAccess authorises the map below.
+    let (id, _access) =
+        shared_memory_create(pid, byte_count, flags).map_err(|_| ShellError::ShmemCreate)?;
+    shared_memory_map(pid, id, flags).map_err(|_| ShellError::ShmemCreate)?;
+    let borrow = region_borrow(pid, id).map_err(|_| ShellError::ShmemCreate)?;
+    if borrow.len() < byte_count {
+        region_release(borrow);
+        return Err(ShellError::ShmemCreate);
+    }
+    let va = borrow.addr();
+    // Held for the boot (above): `RegionBorrow` has no `Drop`, so letting
+    // it go out of scope without `region_release` keeps the borrow counted.
+    Ok((id, va))
+}
+
 // ---------------------------------------------------------------------------
 // Lifecycle
 // ---------------------------------------------------------------------------

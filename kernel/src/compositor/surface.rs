@@ -106,7 +106,7 @@ impl Surface {
         height: 0,
         shmem_id: None,
         owner_pid: ProcessId(0),
-        channel: ChannelId(0),
+        channel: ChannelId::from_raw(0),
         layer_seq: 0,
         damaged: false,
         visible: false,
