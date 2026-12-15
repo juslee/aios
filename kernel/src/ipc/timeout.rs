@@ -91,13 +91,7 @@ pub(super) fn irq_lock_words(f: &mut impl FnMut(u64)) {
 pub fn check_timeouts() {
     let now = TICK_COUNT.load(Ordering::Relaxed);
 
-    // Use try_lock() because this is called from IRQ context.
-    // If the lock is held (e.g., ipc_call is registering a timeout on this
-    // core), skip this tick — the next tick will catch it.
-    let mut tq = match TIMEOUT_QUEUE.try_lock() {
-        Some(guard) => guard,
-        None => return,
-    };
+    let mut tq = TIMEOUT_QUEUE.lock();
 
     // Collect expired entries under the lock, then wake outside the lock
     // to avoid lock ordering issues (TIMEOUT_QUEUE → THREAD_TABLE).
@@ -132,8 +126,7 @@ pub fn check_timeouts() {
 // ---------------------------------------------------------------------------
 
 pub fn current_thread_id() -> Option<ThreadId> {
-    let cpu = crate::arch::aarch64::exceptions::core_id() as usize;
-    *crate::task::CURRENT_THREAD[cpu].lock()
+    crate::task::current_thread_id()
 }
 
 // ---------------------------------------------------------------------------
@@ -153,14 +146,10 @@ pub(crate) fn wake_with_error(tid: ThreadId, error: i64, src: WakeSource) {
         let mut errors = WAKEUP_ERRORS.lock();
         errors[tid.0 as usize] = error;
     }
-    // Clear any pending timeout — the thread is being woken for a
-    // different reason (cancel, destroy, etc.), so the timeout must
-    // not fire later and overwrite this error code. The timeout's own
-    // wake (`check_timeouts`) has already taken the entry, so a busy clear
-    // there leaves nothing behind and is not a `ctbusy`.
-    let clear = clear_timeout(tid);
+    // The timer already removed the deadline before it entered this path.
+    // Other wake sources clear their pending timeout before unblocking.
     if !matches!(src, WakeSource::To) {
-        tripwire::note_clear(clear);
+        tripwire::note_clear(clear_timeout(tid));
     }
     sched::unblock(tid, src);
 }

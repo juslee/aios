@@ -175,8 +175,7 @@ fn gpu_service_loop() -> ! {
     }
 
     // Mark ourselves dead and yield forever (same pattern as echo server).
-    let cpu = crate::arch::aarch64::exceptions::core_id() as usize;
-    let my_tid = { *crate::task::CURRENT_THREAD[cpu].lock() };
+    let my_tid = crate::task::current_thread_id();
     if let Some(tid) = my_tid {
         let mut table = crate::task::THREAD_TABLE.lock();
         if let Some(thread) = &mut table[tid.0 as usize] {

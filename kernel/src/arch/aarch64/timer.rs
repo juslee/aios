@@ -214,7 +214,7 @@ pub fn timer_tick_handler() {
     // 4. Scheduler tick: decrement current thread's time slice.
     crate::sched::timer_tick(cpu);
 
-    // 5. Check IPC timeouts (uses try_lock — safe from IRQ context).
+    // 5. Check IPC timeouts under ranked IRQ locks.
     crate::ipc::check_timeouts();
 
     // 6. Load balance every 4 ticks.

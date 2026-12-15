@@ -329,66 +329,31 @@ pub(crate) fn set_select_deadline(tid: ThreadId, deadline: u64) {
     set_thread_deadline(tid, deadline);
 }
 
-/// Called from timer_tick_handler (via ipc::check_timeouts path) to expire
-/// notification waits. Uses try_lock to be IRQ-safe.
+/// Expire notification and select waits from the timer tick. The deadline
+/// lock ranks before the waiter tables and the scheduler's locks.
 pub fn check_notification_timeouts(now: u64) {
-    // try_lock: safe from IRQ context — never block in timer tick.
-    let mut deadlines = match NOTIFY_DEADLINES.try_lock() {
-        Some(d) => d,
-        None => return,
-    };
-
+    let mut deadlines = NOTIFY_DEADLINES.lock();
     for tid_idx in 0..MAX_THREADS {
-        if deadlines[tid_idx] <= now {
-            deadlines[tid_idx] = u64::MAX;
-            let tid = ThreadId(tid_idx as u32);
-            // The deadline was the waiter's timeout waker: its wake is in
-            // flight until the unblock below lands, or is given up.
-            tripwire::mark_wake_pending(tid, WakeSource::Nto);
+        if deadlines[tid_idx] > now {
+            continue;
+        }
+        deadlines[tid_idx] = u64::MAX;
+        let tid = ThreadId(tid_idx as u32);
+        tripwire::mark_wake_pending(tid, WakeSource::Nto);
 
-            // Check thread state to determine cleanup path.
-            // Use try_lock: called from IRQ context (timer tick), must not block.
-            let thread_state = match crate::task::THREAD_TABLE.try_lock() {
-                Some(table) => table[tid_idx].as_ref().map(|t| t.sched.state),
-                None => {
-                    // Contended: the deadline is already cleared, so this
-                    // wake is abandoned (N3), not in flight.
-                    tripwire::clear_wake_pending(tid);
-                    continue;
-                }
-            };
-
-            match thread_state {
-                Some(ThreadState::BlockedNotification { notification }) => {
-                    // Clean up notification waiter — try_lock to stay IRQ-safe.
-                    if let Some(mut ntable) = NOTIFICATION_TABLE.try_lock() {
-                        if let Some(notif) = &mut ntable[notification as usize] {
-                            for slot in notif.waiters.iter_mut() {
-                                if let Some(waiter) = slot {
-                                    if waiter.tid.0 == tid_idx as u32 {
-                                        *slot = None;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    sched::unblock(tid, WakeSource::Nto);
-                }
-                Some(ThreadState::BlockedSelect) => {
-                    // Select timeout — clean up SELECT_WAITERS entry.
-                    // The select path will see ready_index=None → return timeout.
-                    if let Some(mut sw) = super::select::SELECT_WAITERS.try_lock() {
-                        sw[tid_idx] = None;
-                    }
-                    sched::unblock(tid, WakeSource::Nsto);
-                }
-                _ => {
-                    // Not in a waitable state — ignore (may have been woken already).
-                    // No unblock follows, so no wake is in flight.
-                    tripwire::clear_wake_pending(tid);
-                }
+        let thread_state = crate::task::THREAD_TABLE.lock()[tid_idx]
+            .as_ref()
+            .map(|thread| thread.sched.state);
+        match thread_state {
+            Some(ThreadState::BlockedNotification { notification }) => {
+                cleanup_waiter(NotificationId(notification), tid);
+                sched::unblock(tid, WakeSource::Nto);
             }
+            Some(ThreadState::BlockedSelect) => {
+                super::select::SELECT_WAITERS.lock()[tid_idx] = None;
+                sched::unblock(tid, WakeSource::Nsto);
+            }
+            _ => tripwire::clear_wake_pending(tid),
         }
     }
 }

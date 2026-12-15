@@ -21,6 +21,7 @@
 //! 4. Save receiver's context
 //! 5. Restore caller's context → caller returns from ipc_call()
 
+use crate::arch::aarch64::daif::{mask_irqs, restore_daif};
 use crate::arch::aarch64::exceptions;
 use crate::observability::metrics::METRICS;
 use crate::observability::tripwire::{self, DispatchSite};
@@ -55,11 +56,8 @@ extern "C" {
 /// 5. Saves sender context, restores receiver context
 /// 6. When sender is eventually resumed (after reply), returns true
 pub fn try_direct_switch(sender_tid: ThreadId, receiver_tid: ThreadId) -> bool {
+    let saved_daif = mask_irqs();
     let cpu = exceptions::core_id() as usize;
-
-    // Mask IRQs — we're doing a context switch.
-    // SAFETY: DAIFSet #0x2 sets the IRQ mask bit. Safe at EL1.
-    unsafe { core::arch::asm!("msr DAIFSet, #0x2") };
 
     let mut table = THREAD_TABLE.lock();
 
@@ -71,16 +69,14 @@ pub fn try_direct_switch(sender_tid: ThreadId, receiver_tid: ThreadId) -> bool {
     if sender_idx >= table.len() || receiver_idx >= table.len() {
         tripwire::bump_masked(Key::Badtid, 0);
         drop(table);
-        // SAFETY: DAIFClr #0x2 clears the IRQ mask bit, restoring interrupts. Safe at EL1.
-        unsafe { core::arch::asm!("msr DAIFClr, #0x2") };
+        restore_daif(saved_daif);
         return false;
     }
 
     // Both threads must exist.
     if table[sender_idx].is_none() || table[receiver_idx].is_none() {
         drop(table);
-        // SAFETY: DAIFClr #0x2 clears the IRQ mask bit, restoring interrupts. Safe at EL1.
-        unsafe { core::arch::asm!("msr DAIFClr, #0x2") };
+        restore_daif(saved_daif);
         return false;
     }
 
@@ -91,8 +87,7 @@ pub fn try_direct_switch(sender_tid: ThreadId, receiver_tid: ThreadId) -> bool {
             ThreadState::BlockedIpc { .. } => {}
             _ => {
                 drop(table);
-                // SAFETY: DAIFClr #0x2 clears the IRQ mask bit, restoring interrupts. Safe at EL1.
-                unsafe { core::arch::asm!("msr DAIFClr, #0x2") };
+                restore_daif(saved_daif);
                 return false;
             }
         }
@@ -159,9 +154,7 @@ pub fn try_direct_switch(sender_tid: ThreadId, receiver_tid: ThreadId) -> bool {
         )
     };
 
-    // Update CURRENT_THREAD to receiver. `cpu` was read before the mask, so
-    // the tripwire counts n4 if this thread has moved since; it also counts
-    // xdir/xnever from the receiver's last CPU.
+    // Publish the next current thread with IRQs masked.
     *CURRENT_THREAD[cpu].lock() = Some(receiver_tid);
     let receiver_last_cpu = tripwire::note_dispatch(cpu, receiver_tid, DispatchSite::Direct);
 
@@ -206,8 +199,7 @@ pub fn try_direct_switch(sender_tid: ThreadId, receiver_tid: ThreadId) -> bool {
 
     // We were restored as the sender — the reply has arrived.
     // Unmask IRQs and return.
-    // SAFETY: DAIFClr #0x2 clears the IRQ mask bit. Safe at EL1.
-    unsafe { core::arch::asm!("msr DAIFClr, #0x2") };
+    restore_daif(saved_daif);
 
     true
 }
@@ -231,11 +223,8 @@ pub fn try_reply_switch(
     channel: ChannelId,
     clear: ClearResult,
 ) -> bool {
+    let saved_daif = mask_irqs();
     let cpu = exceptions::core_id() as usize;
-
-    // Mask IRQs for context switch.
-    // SAFETY: DAIFSet #0x2 sets the IRQ mask bit. Safe at EL1.
-    unsafe { core::arch::asm!("msr DAIFSet, #0x2") };
 
     let mut table = THREAD_TABLE.lock();
 
@@ -245,15 +234,13 @@ pub fn try_reply_switch(
     if replier_idx >= table.len() || caller_idx >= table.len() {
         tripwire::bump_masked(Key::Badtid, 0);
         drop(table);
-        // SAFETY: DAIFClr #0x2 clears the IRQ mask bit, restoring interrupts. Safe at EL1.
-        unsafe { core::arch::asm!("msr DAIFClr, #0x2") };
+        restore_daif(saved_daif);
         return false;
     }
 
     if table[replier_idx].is_none() || table[caller_idx].is_none() {
         drop(table);
-        // SAFETY: DAIFClr #0x2 clears the IRQ mask bit, restoring interrupts. Safe at EL1.
-        unsafe { core::arch::asm!("msr DAIFClr, #0x2") };
+        restore_daif(saved_daif);
         return false;
     }
 
@@ -264,8 +251,7 @@ pub fn try_reply_switch(
             ThreadState::BlockedIpc { .. } => {}
             _ => {
                 drop(table);
-                // SAFETY: DAIFClr #0x2 clears the IRQ mask bit, restoring interrupts. Safe at EL1.
-                unsafe { core::arch::asm!("msr DAIFClr, #0x2") };
+                restore_daif(saved_daif);
                 return false;
             }
         }
@@ -317,9 +303,7 @@ pub fn try_reply_switch(
 
     let replier_class = table[replier_idx].as_ref().unwrap().sched.effective_class;
 
-    // Update CURRENT_THREAD to caller. `cpu` was read before the mask, so
-    // the tripwire counts n4 if this thread has moved since; it also counts
-    // xrep/xnever from the caller's last CPU.
+    // Publish the next current thread with IRQs masked.
     *CURRENT_THREAD[cpu].lock() = Some(caller_tid);
     let caller_last_cpu = tripwire::note_dispatch(cpu, caller_tid, DispatchSite::Reply);
 
@@ -357,8 +341,7 @@ pub fn try_reply_switch(
     }
 
     // Replier was restored by scheduler — continue normally.
-    // SAFETY: DAIFClr #0x2 clears the IRQ mask bit. Safe at EL1.
-    unsafe { core::arch::asm!("msr DAIFClr, #0x2") };
+    restore_daif(saved_daif);
 
     true
 }
