@@ -236,3 +236,11 @@ pub static CURRENT_THREAD: [IrqSpinLock<Option<ThreadId>>; MAX_CORES] = {
     }
     locks
 };
+
+/// Read the current thread slot while the CPU index cannot change.
+pub(crate) fn current_thread_id() -> Option<ThreadId> {
+    crate::arch::aarch64::daif::with_irqs_masked(|| {
+        let cpu = crate::arch::aarch64::exceptions::core_id() as usize;
+        *CURRENT_THREAD[cpu].lock()
+    })
+}

@@ -2087,7 +2087,7 @@ These are failure patterns encountered during AIOS development (Phases 0--3), wi
 | Symptom | Cause | Fix |
 |---|---|---|
 | Thread blocks and never wakes | Notification waiter not registered before signal | Ensure register-then-block ordering with table lock held across both |
-| IPC timeout never fires | `NOTIFY_DEADLINES` lock contention in timer IRQ | Use `try_lock()` in IRQ context, never blocking lock |
+| IPC timeout never fires | Check waiter registration, deadline, and blocked state | Use the ranked IRQ locks for timeout work and inspect the wake tripwires |
 | Double context switch corruption | `IN_SCHEDULER` guard not set | Set per-CPU `IN_SCHEDULER` AtomicBool before schedule(), clear after |
 | Direct switch to wrong thread | CURRENT_THREAD stale after save_context return | Re-read core ID from hardware (`MPIDR_EL1`) after save_context |
 
