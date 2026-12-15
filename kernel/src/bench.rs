@@ -229,22 +229,33 @@ fn bench_ipc_same_core(ch: ChannelId) -> BenchResult {
     let mut result = BenchResult::new("IPC round-trip (same core)");
     let send_buf = [0xABu8; 8];
     let mut recv_buf = [0u8; ipc::MAX_MESSAGE_SIZE];
+    let mut uart = UartWriter;
 
     // Warm up.
+    let _ = writeln!(uart, "[bench-debug] IPC warm-up started");
     for _ in 0..100 {
         let _ = ipc::ipc_call(ch, &send_buf, &mut recv_buf, 1000);
     }
+    let _ = writeln!(uart, "[bench-debug] IPC warm-up completed");
 
     // IRQs stay unmasked during measurement, so timer preemption is part
     // of the measured workload. Masking here would not hold anyway: the
     // IPC direct-switch path unmasks IRQs on return.
-    for _i in 0..IPC_ITERATIONS {
+    for i in 0..IPC_ITERATIONS {
         let start = timer::read_counter();
         let r = ipc::ipc_call(ch, &send_buf, &mut recv_buf, 1000);
         let end = timer::read_counter();
         if r >= 0 {
             let ns = ticks_to_ns(end.wrapping_sub(start));
             result.record(ns);
+        }
+        if (i + 1) % 1_000 == 0 {
+            let _ = writeln!(
+                uart,
+                "[bench-debug] IPC calls returned: {}, successful: {}",
+                i + 1,
+                result.iterations
+            );
         }
     }
 
