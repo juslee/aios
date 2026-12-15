@@ -13,7 +13,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use crate::observability::metrics::METRICS;
 use crate::syscall::IpcError;
 use crate::task::process::{process_mut, process_ref, ProcessId, ProcessTable, PROCESS_TABLE};
-use crate::task::{ThreadId, CURRENT_THREAD, THREAD_TABLE};
+use crate::task::{ThreadId, THREAD_TABLE};
 
 // Re-export shared types for ergonomic kernel-side imports.
 pub use shared::{
@@ -48,12 +48,7 @@ pub fn process_of_thread(tid: ThreadId) -> Option<ProcessId> {
 
 /// Get the current thread's process ID.
 pub fn current_process_id() -> Option<ProcessId> {
-    let cpu = crate::arch::aarch64::exceptions::core_id() as usize;
-    // Two statements, so that the guard is dropped before the `?` test. In
-    // `{ *lock() }?` (edition 2021) the guard lives to the end of the
-    // statement, and the test's branch can land inside the critical section.
-    let current = *CURRENT_THREAD[cpu].lock();
-    process_of_thread(current?)
+    process_of_thread(crate::task::current_thread_id()?)
 }
 
 /// Error for a `check_*` function or `create_with_access` whose process

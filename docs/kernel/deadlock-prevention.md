@@ -64,8 +64,8 @@ let (first, second) = if max_cpu < min_cpu {
     (min_cpu, max_cpu)
 };
 
-let mut rq_first = match RUN_QUEUES[first].try_lock() { /* ... */ };
-let mut rq_second = match RUN_QUEUES[second].try_lock() { /* ... */ };
+let mut rq_first = RUN_QUEUES[first].lock();
+let mut rq_second = RUN_QUEUES[second].lock();
 ```
 
 *Source: [scheduler.md §9.1 — Load Balancer Strategy](./scheduler.md) (lock ordering implementation)*
@@ -73,6 +73,39 @@ let mut rq_second = match RUN_QUEUES[second].try_lock() { /* ... */ };
 ### 3.3 Global Subsystem Lock Hierarchy
 
 Beyond per-CPU ordering, the kernel maintains a **global lock hierarchy** for subsystem-level locks. The tables below place the process, thread, scheduler, service, IPC, storage, ASID, bench and observability (`BOOT_LOG`) locks (§3.4 covers the memory allocators); the compositor, GPU and input locks are not listed here yet (`just docs-check-all` lists them as undocumented). Test-only locks (e.g., `TEST_CHANNEL`, `PI_TEST_CHANNEL` in `ipc/tests/mod.rs`) are excluded: each is written once in `ipc::tests::init()` before the scheduler starts, then only read by the test threads, and never held while another lock is taken. A thread that holds a lock at position N may only acquire locks at positions > N (increasing position number) — never at position ≤ N.
+
+Each acquisition of an IRQ-class lock masks local IRQs before touching
+CPU-local state. IRQs stay masked until the CPU releases its last guard, even
+if it drops the outer guard before an inner guard. The final release restores
+the caller's saved DAIF state. A guard stays on the acquiring CPU. Switch
+paths drop every guard before handing off and hold their own explicit IRQ
+mask until the suspended caller resumes.
+
+**IRQ-class hierarchy** (acquire from top to bottom):
+
+| Order | Lock | Location | Nested paths |
+|---|---|---|---|
+| 1 | `NOTIFY_DEADLINES` | `ipc/notify.rs` | Timeout expiry collects the expired threads under it and wakes them after the release |
+| 2 | `NOTIFICATION_TABLE` | `ipc/notify.rs` | Holds both kinds of waiter record; wakers collect under it and call `unblock` after the release |
+| 3 | `RUN_QUEUES[N]` | `sched/mod.rs` | Acquire in ascending CPU order. Balancing and heartbeat scan A may then take `THREAD_TABLE` |
+| 4 | `THREAD_TABLE` | `task/mod.rs` | Dispatch and IPC direct switch may publish `CURRENT_THREAD[N]` before releasing the table |
+| 5 | `CURRENT_THREAD[N]` | `task/mod.rs` | Read the local CPU index inside an IRQ-masked section |
+| 6 | `TIMEOUT_QUEUE` | `ipc/timeout.rs` | Collect expired entries, release, then wake |
+| 7 | `WAKEUP_ERRORS` | `ipc/timeout.rs` | Store the wake code and release before scheduling |
+| 8 | `BOOT_LOG` | `observability/mod.rs` | Leaf buffer lock |
+
+`IrqSpinLock` checks held ranks in all builds and reports same-stream
+re-entry with the owner-stamp diagnostic. Do not take a non-IRQ lock while
+holding an IRQ-class lock. Drop registrations and thread-table guards before
+beginning operations that need a different order. Load balancing takes
+IRQ-class locks with blocking acquisition. The timer's timeout checks
+try-lock `NOTIFY_DEADLINES` and `TIMEOUT_QUEUE`, each alone, and skip a busy
+tick; the next tick retries. Heartbeat scans
+retain nonblocking probes to bound their diagnostic overhead. Scan B also
+probes `CHANNEL_TABLE` alone with `try_lock`, the exception for that
+thread-context lock.
+
+The IRQ-class rows below keep their positions relative to the thread-context locks. The code takes no thread-context lock while it holds an IRQ-class lock, so the edges those positions allow from an IRQ-class row (for example `THREAD_TABLE` → `CHANNEL_TABLE`) are unused and must stay unused. Among the IRQ-class locks, the rank table above is authoritative and `IrqSpinLock` enforces it at run time: `THREAD_TABLE` → `NOTIFICATION_TABLE`, which the positions and the graph below seem to allow, panics with `IRQ lock rank inversion`.
 
 **Primary hierarchy** (locks must be acquired in increasing position order; never acquire a lower-numbered lock while holding a higher-numbered one):
 
@@ -126,20 +159,19 @@ graph TD
     end
 ```
 
-**Leaf and utility locks** (not part of the main hierarchy — used in isolation or as leaf locks with no nesting):
+**Leaf and utility locks** (not part of the main hierarchy — used in isolation, as leaf locks, or nested only as the IRQ rank table above allows):
 
 | Lock | Location | Notes |
 |---|---|---|
-| `CURRENT_THREAD[N]` | `task/mod.rs` | Per-CPU, no cross-CPU acquisition |
+| `CURRENT_THREAD[N]` | `task/mod.rs` | Per-CPU, no cross-CPU acquisition; IRQ-class, taken under `THREAD_TABLE` by dispatch and the direct switches (rank table above), nothing taken under it |
 | `NOTIFY_DEADLINES` | `ipc/notify.rs` | Notification and select deadlines, leaf: nothing is taken under it; `check_notification_timeouts` collects the expired threads under it and wakes them after the release |
 | `ECHO_CHANNEL` | `service/mod.rs` | Test infrastructure, leaf |
 | `SAMPLE_BUF` | `bench.rs` | Benchmark data collection, leaf |
 | `ASID_ALLOC` | `mm/uspace.rs` | ASID allocation, leaf |
 | `PRIVATE_ALLOC_TABLE` | `ipc/shmem.rs` | MemoryMap allocation records, leaf: blocks are allocated before and freed after the hold |
-| `RUN_QUEUES[N]` | `sched/mod.rs` | Per-CPU, ascending CPU ID order (§3.2) |
+| `RUN_QUEUES[N]` | `sched/mod.rs` | Per-CPU, ascending CPU ID order (§3.2); IRQ-class, the balancer and heartbeat scan A take `THREAD_TABLE` under them (rank table above) |
 | `BOOT_LOG` | `observability/mod.rs` | Boot log ring, leaf; IRQ-class (below) |
 
-**IRQ-class locks (crash-fix step 1b).** The timer IRQ path shares 8 lock statics with thread code: `THREAD_TABLE`, `CURRENT_THREAD[N]`, `RUN_QUEUES[N]`, `WAKEUP_ERRORS`, `TIMEOUT_QUEUE`, `NOTIFY_DEADLINES`, `NOTIFICATION_TABLE` and `BOOT_LOG`. Capability-lifetime step 11 deleted the ninth, the per-thread select table, with the select wake path. `NOTIFICATION_TABLE` is no longer on the timer's wake path (`check_notification_timeouts` takes only `NOTIFY_DEADLINES`), but it stays IRQ-class because CPU 0's heartbeat scan reads its waiter records from the timer IRQ (owner, 2026-10-11). They are `IrqSpinLock` (`kernel/src/sync/irq_spin_lock.rs`), not `spin::Mutex`. It is a detect-only type: it excludes exactly as `spin::Mutex` does and keeps every position and rule above. Its lock word is the holder's owner stamp (CPU and per-CPU switch generation, `shared::lock`). A `lock()` whose word holds its own stream's stamp can never succeed; for example, a timer IRQ that takes `THREAD_TABLE` while the thread it interrupted holds it with IRQs on. Such a `lock()` panics with a `lock re-entry:` message (one line, printed after the `PANIC: panicked at` location line) instead of spinning forever. Other contention is counted in the tripwire's per-lock `lk*` keys. [observability.md](./observability.md) §6.5 has the message format, how to decode a lock word, and the keys. The type reports this same-CPU deadlock; it does not prevent it. A thread that holds one of these locks with IRQs on can still meet its own CPU's timer IRQ. Masking IRQs around such holds is a later crash-fix step.
 
 **IRQ-context exceptions for `CHANNEL_TABLE` and `PROCESS_WAITERS` (crash-fix step 1b; capability lifetime).** The IRQ path takes only IRQ-class locks, with two exceptions. The heartbeat scans that CPU 0's timer tick runs take `CHANNEL_TABLE` and, when a thread is blocked in `process_wait`, `PROCESS_WAITERS`, both `spin::Mutex`, but only with `try_lock`, each alone, and release each before the next table. A try-lock never waits, so it cannot deadlock: when a table is busy, the scan is skipped and counted (`skipb`). Heartbeat scans take the IRQ-class locks with `try_lock_quiet` only.
 
@@ -155,7 +187,7 @@ Memory allocator locks operate in a **separate domain** from the subsystem hiera
 
 Within the memory domain, nesting follows: `SLAB` → `FRAME_ALLOC` or `BUDDY` (not both simultaneously). On the slab slow path, the allocator calls `FRAME_ALLOC` to obtain pages; `FRAME_ALLOC` internally delegates to pool-specific buddy instances. The `BUDDY` global listed above is the legacy/early-boot allocator — per-pool buddies live inside `PagePools` and are accessed through `FRAME_ALLOC`. The key invariant is that `SLAB` is always acquired first when nesting occurs.
 
-**Critical rule:** Never hold a subsystem lock (positions 1–13) and then allocate memory in a path that might contend on `SLAB`. If allocation is needed while holding a higher lock, pre-allocate before acquiring the lock, or use the collect-then-act pattern (§3.5).
+**Critical rule:** Never hold a subsystem lock and then allocate memory in a path that might contend on `SLAB`. If allocation is needed while holding a higher lock, pre-allocate before acquiring the lock, or use the collect-then-act pattern (§3.5).
 
 ### 3.5 The Collect-Then-Act Pattern
 
@@ -523,7 +555,7 @@ When adding new kernel code that introduces locks or blocking operations:
 7. **Prefer synchronous `IpcCall`/`IpcReply`** for request-reply patterns. If asynchronous `IpcSend` is necessary, handle `EAGAIN` backpressure explicitly — never spin or block waiting for queue space (§8).
 8. **Spinlock hold times must remain under 1 μs.** If your critical section might exceed this, restructure the code to do work outside the lock.
 9. **Memory allocator locks are leaf locks** (§3.4). If you need to allocate while holding a subsystem lock, pre-allocate before acquiring the lock, or use the collect-then-act pattern (§3.5) to release the subsystem lock first.
-10. **Use `try_lock()` in IRQ handlers** (see `check_timeouts` in `ipc/timeout.rs`). If the lock is held, skip the operation — the next timer tick will handle it. Never spin on a lock from IRQ context.
+10. **Use ranked `IrqSpinLock` for data shared with IRQ handlers.** Blocking acquisition is allowed in order. Keep best-effort heartbeat probes nonblocking.
 
 -----
 

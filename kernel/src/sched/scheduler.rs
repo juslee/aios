@@ -28,14 +28,7 @@ fn assert_valid_ctx(ctx: *const ThreadContext, tid: ThreadId) {
     let pc = unsafe { (*ctx).pc };
     let sp = unsafe { (*ctx).sp };
     if pc == 0 {
-        crate::kerror!(
-            Sched,
-            "BUG: restore_context pc=0 for tid={} sp={:#x}",
-            tid.0,
-            sp
-        );
-        crate::observability::drain_logs();
-        panic!("restore_context with pc=0");
+        panic!("restore_context with pc=0 for tid={} sp={:#x}", tid.0, sp);
     }
 }
 
@@ -131,31 +124,19 @@ pub fn enter_scheduler() -> ! {
 /// Called from the timer tick handler. Decrements the current thread's
 /// time slice and triggers a reschedule if expired.
 pub fn timer_tick(cpu: usize) {
-    // Decrement current thread's time slice.
-    // Use try_lock to avoid deadlock: if schedule() or enter_scheduler()
-    // on this core already holds THREAD_TABLE/CURRENT_THREAD and a timer
-    // IRQ fires, a blocking lock() would deadlock (same-core spinlock).
-    let current = match CURRENT_THREAD[cpu].try_lock() {
-        Some(guard) => *guard,
-        None => return, // Lock held on this core — skip this tick.
-    };
+    let current = *CURRENT_THREAD[cpu].lock();
     if let Some(tid) = current {
-        if let Some(mut table) = THREAD_TABLE.try_lock() {
-            if let Some(thread) = &mut table[tid.0 as usize] {
-                let decrement = NS_PER_TICK.min(thread.sched.time_slice_remaining);
-                thread.sched.time_slice_remaining -= decrement;
-            }
+        let mut table = THREAD_TABLE.lock();
+        if let Some(thread) = &mut table[tid.0 as usize] {
+            let decrement = NS_PER_TICK.min(thread.sched.time_slice_remaining);
+            thread.sched.time_slice_remaining -= decrement;
         }
-        // If try_lock fails, we skip the time slice decrement this tick.
-        // The next tick will catch it — missing one 1ms tick is harmless.
     }
 
-    // Update run queue depth metrics.
     #[cfg(feature = "kernel-metrics")]
     {
-        if let Some(rq) = RUN_QUEUES[cpu].try_lock() {
-            METRICS.sched_runqueue_depth[cpu].set(rq.total_depth() as i64);
-        }
+        let depth = RUN_QUEUES[cpu].lock().total_depth();
+        METRICS.sched_runqueue_depth[cpu].set(depth as i64);
     }
 }
 
@@ -381,9 +362,7 @@ pub fn schedule(origin: Origin) {
 
 /// Current thread voluntarily yields its remaining time slice.
 pub fn thread_yield() {
-    // Mask IRQs during schedule.
-    // SAFETY: DAIFSet #0x2 sets the IRQ mask bit. Safe at EL1.
-    unsafe { core::arch::asm!("msr DAIFSet, #0x2") };
+    let saved_daif = crate::arch::aarch64::daif::mask_irqs();
 
     let cpu = exceptions::core_id() as usize;
     let current = { *CURRENT_THREAD[cpu].lock() };
@@ -404,9 +383,7 @@ pub fn thread_yield() {
 
     schedule(Origin::Yield);
 
-    // Unmask IRQs after returning from schedule.
-    // SAFETY: DAIFClr #0x2 clears the IRQ mask bit. Safe at EL1.
-    unsafe { core::arch::asm!("msr DAIFClr, #0x2") };
+    crate::arch::aarch64::daif::restore_daif(saved_daif);
 }
 
 // ---------------------------------------------------------------------------
@@ -438,9 +415,7 @@ pub fn thread_yield() {
 /// Every case leaves through the one IRQ unmask at the end, so the token
 /// adds no `DAIFClr` site.
 pub fn block_current(new_state: ThreadState) {
-    // Mask IRQs during schedule.
-    // SAFETY: DAIFSet #0x2 sets the IRQ mask bit. Safe at EL1.
-    unsafe { core::arch::asm!("msr DAIFSet, #0x2") };
+    let saved_daif = crate::arch::aarch64::daif::mask_irqs();
 
     let cpu = exceptions::core_id() as usize;
     let current = { *CURRENT_THREAD[cpu].lock() };
@@ -479,9 +454,7 @@ pub fn block_current(new_state: ThreadState) {
         schedule(Origin::Block);
     }
 
-    // Unmask IRQs after being unblocked and re-scheduled.
-    // SAFETY: DAIFClr #0x2 clears the IRQ mask bit. Safe at EL1.
-    unsafe { core::arch::asm!("msr DAIFClr, #0x2") };
+    crate::arch::aarch64::daif::restore_daif(saved_daif);
 }
 
 /// Unblock a thread: set it to Runnable and enqueue it on a suitable CPU.

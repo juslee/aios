@@ -1,119 +1,31 @@
-//! `IrqSpinLock`: the detect-only spinlock of the IRQ-shared statics
-//! (crash-fix step 1b).
+//! IRQ-shared spinlocks. Acquiring any IRQ lock masks local IRQs before
+//! reading CPU-local state. The last guard released restores the incoming
+//! DAIF value even when guards drop out of acquisition order.
 //!
-//! The timer IRQ path shares 8 lock statics with thread code
-//! ([`LockClass`]: THREAD_TABLE, CURRENT_THREAD[cpu], RUN_QUEUES[cpu],
-//! WAKEUP_ERRORS, TIMEOUT_QUEUE, NOTIFY_DEADLINES, NOTIFICATION_TABLE and
-//! BOOT_LOG). They use [`IrqSpinLock`] instead of
-//! `spin::Mutex`. It excludes exactly as `spin::Mutex` does: one CAS takes
-//! the word from 0, `store(0, Release)` frees it, a waiter spins on a plain
-//! load between attempts, and there is no fairness. What it adds is
-//! detection, and it changes no scheduling decision:
-//!
-//! - The lock word is the holder's owner stamp, `(cpu, switch generation)`
-//!   (`shared::lock`). A `lock()` whose word holds its own stream's stamp can
-//!   never succeed, so it panics with a one-line `lock re-entry:` message
-//!   ([`shared::tripwire::write_reentry_msg`]) where `spin::Mutex` would spin
-//!   forever. It does so in every context; the message labels the context.
-//! - Other contention is classified once per `lock()` call and counted in the
-//!   8-wide per-lock tripwire keys: `lkph`/`lkpho` (a holder switched out on
-//!   this CPU, IRQs masked/on), `lkphrun` (that holder is current on another
-//!   CPU), `lkoxp` (another CPU's holder that CPU has switched out since),
-//!   `lkself` (the holder is the waiter's own thread), `lkstk` (a wait of
-//!   more than 2 s), and for `try_lock()` failures `lktry` (a re-entry) and
-//!   `lktph` (a switched-out holder). The rare cases also print one
-//!   `[tripwire-ev]` line (`kind=ph`, `self` or `stuck`), from this CPU
-//!   straight to the UART.
-//! - Holder fields (thread slot and `lock()` call site) name the holder in
-//!   both.
-//!
-//! [`held_by_stream`] and [`note_restore`] check rule (b) below at run time,
-//! and CPU 0's timer tick holds its tripwire line back while
-//! [`held_by_stream`]`(0)`.
-//!
-//! # Why a re-entry verdict is never false
-//!
-//! `shared::lock::classify` reports a re-entry only when the word holds the
-//! waiter's own stamp `(c, g)` and `SWITCH_GEN[c]`, read after the word was
-//! loaded, is still g. That is proof that the holder is the waiter's own
-//! stream (its thread earlier in the same generation, or the thread an IRQ
-//! waiter interrupted), given three rules the kernel keeps:
-//!
-//! - (a) every `restore_context` on CPU c is preceded, on c with IRQs masked,
-//!   by `tripwire::note_dispatch` bumping `SWITCH_GEN[c]`, with c read from
-//!   MPIDR: 5 restores after 4 commit sites (`enter_scheduler`, `schedule()`
-//!   twice, `try_direct_switch`, `try_reply_switch`). Stamps read c from
-//!   TPIDR_EL1, which boot.S sets to MPIDR Aff0 on every CPU before any Rust
-//!   code and nothing writes again, so both reads name the same CPU;
-//!   `tripwire::check_tpidr` and `note_dispatch` count a breach
-//!   (`tpidrbad`). A CPU whose TPIDR_EL1 named another CPU would stamp with
-//!   that CPU's generation, and its holders could match a waiter there;
-//! - (b) the dispatching stream releases every guard it took after that bump
-//!   before it calls `restore_context`. Those are the `CURRENT_THREAD`
-//!   temporaries after `save_context` and `try_reply_switch`'s
-//!   `enqueue_on_cpu`; [`note_restore`] counts any breach (`rsthold`);
-//! - (c) a thread's execution is ordered across a switch: everything the CPU
-//!   that switched it out did first, the bump in (a) included, happens before
-//!   the thread's next instruction on any CPU. A thread resumed before its
-//!   context was saved (the missing `on_cpu` handshake, crash-fix ADR H2/F4)
-//!   breaks this and every other invariant of that thread.
-//!
-//! Guards that a switched-out thread still holds are expected. Their stale
-//! stamps classify as a switched-out holder or another CPU's holder, which
-//! are counted and never panic.
-//!
-//! # Holder fields
-//!
-//! Stored with `Release` right after the CAS, before the holder re-stamps,
-//! and cleared by the guard before its releasing store ([`PreRelease`]). A
-//! waiter reads them only through `StampedLock::consistent_snapshot`, and
-//! only if the snapshot's word is the word it classified, so it never pairs
-//! one holder's fields with another's stamp. An IRQ between the CAS and the
-//! field stores, or between the clears and the release, sees `?` fields and
-//! still decides correctly. In a short critical section with no branch of
-//! its own, the only point where QEMU takes an IRQ is right after the CAS,
-//! before the field stores (see IRQ-path rules), so an IRQ that interrupts
-//! such a holder sees `?` fields.
-//!
-//! The call site is stored as a kernel virtual address. CPUs 1-3 run the
-//! IRQ path at physical-alias PCs, so `Location::caller()` computed there is
-//! a physical address, and [`kva_of`] adds `VIRT_PHYS_OFFSET` to it
-//! (`.claude/CLAUDE.md`, "IRQ-path address values"). Lock and static
-//! addresses are only dereferenced, so they need no such care.
-//!
-//! # IRQ-path rules
-//!
-//! `lock()` and `try_lock()` run in the timer IRQ, whose entry saves no V
-//! registers. The lock path uses no `core::fmt`, no other lock, no `klog!`,
-//! no stack arrays and no copies of aggregates of 16 bytes or more. Its
-//! helpers are `#[inline(never)]`, so a disassembly attributes their
-//! instructions to them, except the holder bookkeeping that runs inside the
-//! critical section (`IrqSpinLock::hold`: the field stores and
-//! [`current_stamp_or`]), which is inline and branch-free. QEMU TCG takes a
-//! pending IRQ only where a translation block starts, and every branch or
-//! call starts one, so a branch there would widen the window in which the
-//! timer IRQ interrupts an IRQs-on holder. The fast paths leave one such
-//! point, right after the CAS, as `spin::Mutex` does. Counters use
-//! `tripwire::bump`, which masks IRQs for its load and store; there is no
-//! atomic read-modify-write besides the lock's own CAS. The one exception to
-//! these rules is [`reentry_panic`], which ends in the panic handler and
-//! never returns to the interrupted code.
+//! Each CPU tracks its held ranks. Acquisitions proceed in increasing rank
+//! order, with array members ordered by CPU index. The check also runs in
+//! release builds. Owner stamps and contention diagnostics remain available
+//! to boot-soak tripwires. The path must remain free of SIMD instructions
+//! until IRQ entry saves FP/SIMD state.
 
 #![deny(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
+use core::marker::PhantomData;
+use core::ops::{Deref, DerefMut};
 use core::panic::Location;
 use core::ptr;
-use core::sync::atomic::{compiler_fence, AtomicPtr, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
 use shared::lock::{
-    classify, read_stamp, Contention, CpuView, LockClass, OwnerStamp, PreRelease, StampedGuard,
-    StampedLock, SCALAR_INDEX, TID_NONE,
+    classify, Contention, CpuView, LockClass, OwnerStamp, PreRelease, StampedGuard, StampedLock,
+    SCALAR_INDEX, TID_NONE,
 };
 use shared::tripwire::{
     put_dec, write_reentry_msg, BufSink, Ctx, HolderSite, Key, ReentryReport, Sink,
     MAX_REENTRY_MSG_LEN,
 };
 
+use crate::arch::aarch64::daif::{mask_irqs, restore_daif};
 use crate::arch::aarch64::mmu::{KERNEL_BASE, VIRT_PHYS_OFFSET};
 use crate::arch::aarch64::timer;
 use crate::observability::tripwire::{
@@ -152,6 +64,116 @@ struct LockId {
     index: u8,
 }
 
+impl LockId {
+    #[allow(clippy::arithmetic_side_effects)]
+    fn rank_bit(self) -> u32 {
+        let rank = match self.class {
+            LockClass::NotifyDeadlines => 0,
+            LockClass::NotificationTable => 1,
+            // Rank 2 is unused: SELECT_WAITERS is no longer an IRQ-class lock.
+            LockClass::RunQueues => 3 + u32::from(self.index),
+            LockClass::ThreadTable => 3 + MAX_CORES as u32,
+            LockClass::CurrentThread => 4 + MAX_CORES as u32 + u32::from(self.index),
+            LockClass::TimeoutQueue => 4 + 2 * MAX_CORES as u32,
+            LockClass::WakeupErrors => 5 + 2 * MAX_CORES as u32,
+            LockClass::BootLog => 6 + 2 * MAX_CORES as u32,
+        };
+        1_u32 << rank
+    }
+}
+
+const _: () = assert!(6 + 2 * MAX_CORES < u32::BITS as usize);
+
+// Only CPU n accesses entry n, with local IRQs masked. Atomic storage
+// avoids creating mutable references to shared statics.
+static HELD_RANKS: [AtomicU32; MAX_CORES] = [const { AtomicU32::new(0) }; MAX_CORES];
+static OUTER_DAIF: [AtomicU64; MAX_CORES] = [const { AtomicU64::new(0) }; MAX_CORES];
+
+struct LockAttempt {
+    saved: Option<u64>,
+    cpu: usize,
+    rank_bit: u32,
+    held: u32,
+}
+
+impl LockAttempt {
+    #[track_caller]
+    fn new(id: LockId) -> Self {
+        let saved = mask_irqs();
+        let cpu = usize::from(cpu_tpidr());
+        let rank_bit = id.rank_bit();
+        let held = HELD_RANKS
+            .get(cpu)
+            .expect("CPU index")
+            .load(Ordering::Relaxed);
+        // Existing owner-stamp diagnostics report same-rank re-entry.
+        if held & rank_bit == 0 && held > rank_bit {
+            panic!(
+                "IRQ lock rank inversion: {}[{}], held={held:#x}",
+                id.class.name(),
+                id.index
+            );
+        }
+        Self {
+            saved: Some(saved),
+            cpu,
+            rank_bit,
+            held,
+        }
+    }
+
+    fn acquire(mut self) -> HeldRank {
+        let saved = self.saved.take().expect("saved DAIF");
+        if self.held == 0 {
+            OUTER_DAIF
+                .get(self.cpu)
+                .expect("CPU index")
+                .store(saved, Ordering::Relaxed);
+        }
+        assert_eq!(self.held & self.rank_bit, 0);
+        HELD_RANKS
+            .get(self.cpu)
+            .expect("CPU index")
+            .store(self.held | self.rank_bit, Ordering::Relaxed);
+        HeldRank {
+            cpu: self.cpu,
+            bit: self.rank_bit,
+            _cpu_local: PhantomData,
+        }
+    }
+}
+
+impl Drop for LockAttempt {
+    fn drop(&mut self) {
+        if let Some(saved) = self.saved.take() {
+            restore_daif(saved);
+        }
+    }
+}
+
+struct HeldRank {
+    cpu: usize,
+    bit: u32,
+    _cpu_local: PhantomData<*mut ()>,
+}
+
+impl Drop for HeldRank {
+    fn drop(&mut self) {
+        let ranks = HELD_RANKS.get(self.cpu).expect("CPU index");
+        let held = ranks.load(Ordering::Relaxed);
+        assert_ne!(held & self.bit, 0);
+        let remaining = held & !self.bit;
+        ranks.store(remaining, Ordering::Relaxed);
+        if remaining == 0 {
+            let saved = OUTER_DAIF
+                .get(self.cpu)
+                .expect("CPU index")
+                .load(Ordering::Relaxed);
+            restore_daif(saved);
+        }
+    }
+}
+
 /// The holder's diagnostic fields, the [`PreRelease`] hook of the inner lock.
 pub struct HolderFields {
     /// `Location::caller()` of the holder's `lock()`, as a kernel virtual
@@ -180,15 +202,28 @@ impl PreRelease for HolderFields {
     }
 }
 
-/// Exclusive access to an [`IrqSpinLock`]'s data, one pointer wide. Dropping
-/// it clears the holder fields and then releases the lock.
-pub type IrqSpinLockGuard<'a, T> = StampedGuard<'a, T, HolderFields>;
+/// Exclusive access to an IRQ lock's data. Field drop order releases the
+/// lock before the held rank can restore IRQs. The guard is CPU-local.
+pub struct IrqSpinLockGuard<'a, T> {
+    inner: StampedGuard<'a, T, HolderFields>,
+    _rank: HeldRank,
+}
 
-/// The detect-only IRQ-class spinlock. See the module documentation.
-///
-/// Excludes like `spin::Mutex`; a re-entry by the holder's own stream
-/// panics (`lock re-entry:`), and other contention is counted. The
-/// re-entry verdict rests on rules (a) to (c) in the module documentation.
+impl<T> Deref for IrqSpinLockGuard<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.inner
+    }
+}
+
+impl<T> DerefMut for IrqSpinLockGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.inner
+    }
+}
+
+/// A ranked spinlock shared between thread and IRQ context.
 pub struct IrqSpinLock<T> {
     inner: StampedLock<T, HolderFields>,
     id: LockId,
@@ -219,85 +254,63 @@ impl<T> IrqSpinLock<T> {
         self.inner.owner_word()
     }
 
-    /// Acquire the lock, spinning while another stream holds it.
-    ///
-    /// Always inlined, as `spin::Mutex::lock` was at every site: a call
-    /// would put its return, one more translation-block start, inside the
-    /// caller's critical section (see `Self::hold`).
-    ///
-    /// # Panics
-    ///
-    /// If the holder is the calling stream itself (a wait that could never
-    /// end), with a `lock re-entry:` message located at the caller.
+    /// Acquire the lock, spinning while another CPU holds it.
     #[inline(always)]
     #[track_caller]
     pub fn lock(&self) -> IrqSpinLockGuard<'_, T> {
+        let attempt = LockAttempt::new(self.id);
         let (stamp, tid) = whoami();
-        match self.inner.try_lock_weak(stamp) {
-            Some(guard) => {
-                self.hold(&guard, stamp, tid, Location::caller());
-                guard
-            }
+        let inner = match self.inner.try_lock_weak(stamp) {
+            Some(guard) => guard,
             None => self.lock_contended(stamp, tid),
+        };
+        self.hold(tid, Location::caller());
+        IrqSpinLockGuard {
+            inner,
+            _rank: attempt.acquire(),
         }
     }
 
-    /// Acquire the lock if it is free. Never waits and never panics.
-    ///
-    /// A failure counts `lktry` if the holder is the calling stream, or
-    /// `lktph` if it is a thread switched out on this CPU. Always inlined,
-    /// as [`Self::lock`].
+    /// Attempt acquisition without waiting or recording contention.
+    #[inline(always)]
+    #[track_caller]
+    pub fn try_lock_quiet(&self) -> Option<IrqSpinLockGuard<'_, T>> {
+        let attempt = LockAttempt::new(self.id);
+        let (stamp, tid) = whoami();
+        let inner = self.inner.try_lock(stamp)?;
+        self.hold(tid, Location::caller());
+        Some(IrqSpinLockGuard {
+            inner,
+            _rank: attempt.acquire(),
+        })
+    }
+
+    /// Attempt acquisition without waiting and record diagnostic contention.
     #[inline(always)]
     #[track_caller]
     pub fn try_lock(&self) -> Option<IrqSpinLockGuard<'_, T>> {
+        let attempt = LockAttempt::new(self.id);
         let (stamp, tid) = whoami();
         match self.inner.try_lock(stamp) {
-            Some(guard) => {
-                self.hold(&guard, stamp, tid, Location::caller());
-                Some(guard)
+            Some(inner) => {
+                self.hold(tid, Location::caller());
+                Some(IrqSpinLockGuard {
+                    inner,
+                    _rank: attempt.acquire(),
+                })
             }
             None => {
-                // `stamp` was taken before this load, as `classify` needs.
                 note_try_failed(self.id.class, stamp, self.inner.owner_word());
                 None
             }
         }
     }
 
-    /// [`Self::try_lock`] without the failure counters, for the heartbeat
-    /// scans, which would otherwise count their own probes.
     #[inline(always)]
-    #[track_caller]
-    pub fn try_lock_quiet(&self) -> Option<IrqSpinLockGuard<'_, T>> {
-        let (stamp, tid) = whoami();
-        let guard = self.inner.try_lock(stamp)?;
-        self.hold(&guard, stamp, tid, Location::caller());
-        Some(guard)
-    }
-
-    /// Record the new holder, right after its CAS: store the holder fields
-    /// (`Release`), then store the holder's stamp as it is now, which differs
-    /// from `stamp` only if the holder was switched between its stamp and
-    /// the CAS (possible only with IRQs on).
-    ///
-    /// This runs inside the critical section, so it is inline and has no
-    /// branch or call: the re-stamp is a select and an unconditional store.
-    /// QEMU TCG takes a pending IRQ only where a translation block starts,
-    /// and every branch or call starts one. Each one inside an IRQs-on hold
-    /// widens the window in which the timer IRQ can interrupt the holder,
-    /// which is the re-entry hazard this lock exists to report.
-    #[inline(always)]
-    fn hold(
-        &self,
-        guard: &IrqSpinLockGuard<'_, T>,
-        stamp: OwnerStamp,
-        tid: u32,
-        site: &'static Location<'static>,
-    ) {
+    fn hold(&self, tid: u32, site: &'static Location<'static>) {
         let fields = self.inner.hook();
         fields.tid.store(tid, Ordering::Release);
         fields.site.store(kva_of(site), Ordering::Release);
-        StampedGuard::restamp(guard, current_stamp_or(stamp));
     }
 
     /// The holder fields of the holder whose word is `expect`, or
@@ -323,11 +336,10 @@ impl<T> IrqSpinLock<T> {
     /// `stamp` is the stamp the failed CAS used. Each round classifies the
     /// word loaded after that CAS failed, so the stamp was taken before the
     /// load, as `classify` requires; the word is 0 if the holder has released
-    /// since or the weak CAS failed spuriously. A waiter with IRQs on takes a
-    /// fresh stamp after each spin, before its next CAS.
+    /// since or the weak CAS failed spuriously. IRQs stay masked throughout.
     #[inline(never)]
     #[track_caller]
-    fn lock_contended(&self, mut stamp: OwnerStamp, mut tid: u32) -> IrqSpinLockGuard<'_, T> {
+    fn lock_contended(&self, stamp: OwnerStamp, tid: u32) -> StampedGuard<'_, T, HolderFields> {
         let start = timer::read_counter();
         let mut noted: u8 = 0;
         loop {
@@ -367,14 +379,8 @@ impl<T> IrqSpinLock<T> {
                         note_stuck(self.id, tid, word, holder_tid, site);
                     }
                 }
-                if stamp.irqs_on() {
-                    // The thread may have been switched or moved while it
-                    // spun, so the next classification needs a new stamp.
-                    (stamp, tid) = whoami();
-                }
             }
             if let Some(guard) = self.inner.try_lock_weak(stamp) {
-                self.hold(&guard, stamp, tid, Location::caller());
                 return guard;
             }
         }
@@ -409,29 +415,14 @@ impl CpuView for KernelView {
 
 /// The calling stream's owner stamp and thread slot.
 ///
-/// Takes `(cpu, gen)` with `read_stamp`, reads `CURRENT_TID[cpu]`, then
-/// `SWITCH_GEN[cpu]` again, and retries if the generation moved. An
-/// unchanged generation means the caller stayed on `cpu` from the first
-/// generation read to the second: a switch away bumps it (rule (a)), and
-/// under rule (c) the caller sees that bump wherever it runs next. So the
-/// slot is the caller's own thread's (the interrupted thread's, in an IRQ),
-/// even if the stamp itself is stale by the time the CAS runs. A thread's
-/// slot does not change when it moves, so the slot stays right after a
-/// re-stamp. IRQS_ON records DAIF.I at the call.
-#[inline(never)]
+/// Capture the current stream's identity after masking local IRQs.
+#[inline(always)]
 fn whoami() -> (OwnerStamp, u32) {
-    let irqs_on = read_daif() & DAIF_I == 0;
-    loop {
-        let (cpu, gen) = read_stamp(&KernelView);
-        let tid = current_tid(cpu);
-        // Keep the second generation load after the slot load. The CPU id
-        // read that ends read_stamp already keeps the slot load after the
-        // first one.
-        compiler_fence(Ordering::Acquire);
-        if switch_gen(cpu) == gen {
-            return (OwnerStamp::new(cpu, gen, irqs_on), tid);
-        }
-    }
+    let cpu = cpu_tpidr();
+    (
+        OwnerStamp::new(cpu, switch_gen_masked(cpu), false),
+        current_tid(cpu),
+    )
 }
 
 /// A holder's call site as a kernel virtual address.
@@ -450,38 +441,6 @@ fn kva_of(site: &'static Location<'static>) -> *mut Location<'static> {
             addr
         }
     })
-}
-
-/// The calling stream's stamp now, for a holder right after its CAS, with
-/// `stamp`'s IRQS_ON bit; `stamp` itself if the caller moved during the
-/// reads.
-///
-/// One round of `read_stamp` without its retry: the CPU id, `SWITCH_GEN[cpu]`,
-/// the CPU id again, from TPIDR_EL1 as in [`KernelView`] (each `asm!` is a
-/// compiler barrier, so the load stays between them). If both CPU reads
-/// agree, the pair is what `read_stamp` would return, so it names the
-/// caller's current generation or one that had already ended. Otherwise
-/// `stamp`, which came from `read_stamp` in [`whoami`], has the same
-/// property. That is all the re-entry verdict needs from a holder's word: an
-/// ended generation never matches a waiter that is still in its own, so a
-/// stale word can only hide a re-entry, never invent one. With IRQs masked
-/// nothing can move the caller or bump its CPU's generation, so the result
-/// equals `stamp`.
-///
-/// Branch-free, because it runs inside the critical section: the index of
-/// `switch_gen_masked` needs no bounds branch, and the choice is a select.
-/// `select_unpredictable` is used for its codegen (a `csel`), not because
-/// the choice is hard to predict.
-#[inline(always)]
-fn current_stamp_or(stamp: OwnerStamp) -> OwnerStamp {
-    let cpu = cpu_tpidr();
-    let gen = switch_gen_masked(cpu);
-    let again = cpu_tpidr();
-    core::hint::select_unpredictable(
-        cpu == again,
-        OwnerStamp::new(cpu, gen, stamp.irqs_on()),
-        stamp,
-    )
 }
 
 // ---------------------------------------------------------------------------
