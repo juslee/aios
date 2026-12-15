@@ -17,7 +17,7 @@ The hardware target is aarch64, starting with QEMU's `virt` machine (`cortex-a72
 
 The architecture is a capability-based microkernel. User processes communicate through typed IPC channels; hardware access is gated by unforgeable capability tokens. On top of the microkernel sit Spaces — isolated execution environments analogous to processes, but with explicit capability grants — and AIRS, the AI Runtime System, which manages inference engines, context stores, and agent lifecycles as native OS services. A compositor, storage subsystem, and networking stack complete the platform layer before the experience layer exposes Workspaces, a Conversation Bar, a browser, and a settings UI.
 
-Phases 0–6 and Phase 7 milestones M23–M24 are complete. The kernel boots via edk2 firmware on QEMU virt with 4 SMP cores online, a full TTBR1 kernel address space with W^X enforcement, a slab-backed kernel heap, per-agent address spaces, structured per-core kernel logging, a 4-class per-CPU scheduler with timer-driven preemption, synchronous IPC with priority inheritance, capability-enforced access control, shared memory, notifications, IPC select, and a service manager. Storage delivers a Block Engine with WAL, LSM-tree memtable, AES-256-GCM encryption, LZ4 compression, an Object Store with content-addressable hashing, a Version Store with Merkle DAG, Spaces with quota+pressure tracking, and a POSIX bridge. The GPU stack runs a VirtIO-GPU 2D driver, a capability-gated GPU Service with double buffering, boot log text rendering, and a Compute Kit Tier 1 (`GpuSurface` trait). Phase 7 brings the input subsystem (VirtIO-input multi-device probe, evdev keymap) and the compositor service: an IPC service at `ProcessId(10)`, display handoff from the GPU Service via an `AtomicBool` ownership flag, surface lifecycle with `SURFACE_TABLE`, software flat-z-order blitting, and a frame-paced compose+present loop scaffold (gated pending Step 17 IPC dispatch). Gate 1 benchmarks confirm IPC round-trip < 10 μs and context switch < 20 μs.
+Phases 0–6 and Phase 7 milestones M23–M24 are complete. The kernel boots via edk2 firmware on QEMU virt with 4 SMP cores online, a full TTBR1 kernel address space with W^X enforcement, a slab-backed kernel heap, per-agent address spaces, structured per-core kernel logging, a 4-class per-CPU scheduler with timer-driven preemption, synchronous IPC with priority inheritance, capability-enforced access control, shared memory, notifications, IPC select, and a service manager. Storage delivers a Block Engine with WAL, LSM-tree memtable, AES-256-GCM encryption, LZ4 compression, an Object Store with content-addressable hashing, a Version Store with Merkle DAG, Spaces with quota+pressure tracking, and a POSIX bridge. The GPU stack runs a VirtIO-GPU 2D driver, a capability-gated GPU Service with double buffering, boot log text rendering, and a Compute Kit Tier 1 (`GpuSurface` trait). The input subsystem includes VirtIO-input multi-device probing and an evdev keymap. The compositor is an IPC service at `ProcessId(10)`, display handoff from the GPU Service via an `AtomicBool` ownership flag, surface lifecycle with `SURFACE_TABLE`, software flat-z-order blitting, and a frame-paced compose+present loop scaffold (gated pending Step 17 IPC dispatch). Gate 1 benchmarks confirm IPC round-trip < 10 μs and context switch < 20 μs.
 
 ---
 
@@ -91,20 +91,7 @@ aios/
 
 ## Development Plan
 
-30 phases across 8 tiers, targeting approximately 2.7 years to a production OS.
-
-| Tier | Name | Phases | Focus |
-|------|------|--------|-------|
-| 1 | Hardware Foundation | 0–3 | Boot, memory management, IPC |
-| 2 | Core System Services | 4–7 | Storage, GPU, compositor, networking |
-| 3 | AI & Intelligence | 8–11 | AIRS, semantic search, agents |
-| 4 | Platform Maturity | 12–15 | SDK, security, performance, POSIX layer |
-| 5 | Hardware & Connectivity | 16–19 | NTM, USB, wireless, power management |
-| 6 | Rich Experience | 20–23 | UI toolkit, browser, media, accessibility |
-| 7 | Production OS | 24–27 | Secure boot, Linux compatibility, launch |
-| 8 | Security Intelligence | 28–29 | Composable capability profiles, AIRS capability intelligence |
-
-See [docs/project/development-plan.md](docs/project/development-plan.md) for the full phase breakdown.
+The roadmap runs from kernel foundations through system services, AI capabilities, and production readiness. See the [AIOS development plan](docs/project/development-plan.md) for phase numbering, milestones, dependencies, and timeline estimates.
 
 ---
 
