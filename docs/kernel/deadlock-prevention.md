@@ -102,16 +102,24 @@ retain nonblocking probes to bound their diagnostic overhead. Scan B also
 probes `CHANNEL_TABLE` alone with `try_lock`, the exception for that
 thread-context lock.
 
-**Other subsystem nesting** remains explicit in the call sites:
+**Other subsystem locks** follow the nesting shown in the notes.
 
-- `PROCESS_TABLE` → `SHARED_REGION_TABLE` → `CHANNEL_TABLE`. Release
-  `SHARED_REGION_TABLE` before reacquiring `PROCESS_TABLE`.
-- `CHANNEL_TABLE` may precede `TIMEOUT_QUEUE`. Drop the channel lock before
-  running scheduler or cancellation wake paths.
-- `SERVICE_MANAGER` releases its lock before acquiring `AUDIT_RING`.
-- `BLOCK_ENGINE` → `VIRTIO_BLK`.
-- `PROCESS_WAITERS`, `NOTIFY_RESULTS`, `ECHO_CHANNEL`, `SAMPLE_BUF`,
-  `ASID_ALLOC` and `PRIVATE_ALLOC_TABLE` are leaf or utility locks.
+| Lock | Location | Notes |
+|---|---|---|
+| `PROCESS_TABLE` | `task/process.rs` | Precedes SHARED_REGION_TABLE |
+| `SHARED_REGION_TABLE` | `ipc/shmem.rs` | Precedes CHANNEL_TABLE. Release before reacquiring PROCESS_TABLE |
+| `CHANNEL_TABLE` | `ipc/mod.rs` | May precede TIMEOUT_QUEUE. Release before cancellation and scheduler wakes |
+| `SERVICE_MANAGER` | `service/mod.rs` | Release before taking AUDIT_RING |
+| `AUDIT_RING` | `service/mod.rs` | Leaf lock |
+| `BLOCK_ENGINE` | `storage/block_engine.rs` | Precedes VIRTIO_BLK |
+| `VIRTIO_BLK` | `drivers/virtio_blk.rs` | Storage leaf lock |
+| `PROCESS_WAITERS` | `task/process.rs` | Process wait/reap, leaf lock |
+| `NOTIFY_RESULTS` | `ipc/notify.rs` | Per-thread notification results, leaf lock |
+| `REPLY_SLOTS` | `ipc/timeout.rs` | Per-thread reply buffer |
+| `ECHO_CHANNEL` | `service/mod.rs` | Test infrastructure, leaf lock |
+| `SAMPLE_BUF` | `bench.rs` | Benchmark data collection, leaf lock |
+| `ASID_ALLOC` | `mm/uspace.rs` | ASID allocation, leaf lock |
+| `PRIVATE_ALLOC_TABLE` | `ipc/shmem.rs` | Allocate and free blocks outside the hold |
 
 ### 3.4 Memory Allocator Locks
 

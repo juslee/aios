@@ -397,8 +397,8 @@ pub fn drain_logs_after_panic() {
 /// Drain the per-core log rings and write formatted entries to UART,
 /// DRAIN_BATCH_SIZE lines per call plus what that doc lists past the limit.
 /// Also captures to BootLogBuffer for GPU text rendering when capture is enabled.
-/// Called from the timer tick handler, boot-time flushes and the scheduler's
-/// `pc=0` check. Must NOT call klog! (re-entrancy).
+/// Called from the timer tick handler and boot-time flushes. Must NOT call
+/// klog! (re-entrancy).
 ///
 /// A head entry and its continuation print as one line. The producer never
 /// splits a pair, so a head without its continuation, or a continuation

@@ -321,11 +321,11 @@ miri:
     cargo miri test -p shared --target-dir target/miri-tests
 
 # Require new kernel Mutex statics to choose a lock class.
-check-lock-classes:
+_check-lock-classes:
     python3 scripts/agent/check-lock-classes.py
 
 # CI shortcut: lock classes + fmt-check + clippy + build both targets
-check: check-lock-classes fmt-check clippy build build-stub
+check: _check-lock-classes fmt-check clippy build build-stub
 
 # Security shortcut: audit + deny + miri
 security-check: audit deny miri
