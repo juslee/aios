@@ -101,6 +101,14 @@ pub fn expanduser(path: &str) -> Result<String, Fault> {
 /// the same database; a name outside the portable user-name characters is
 /// treated as unknown, so it never reaches the shell's text.
 fn user_home(name: &str) -> Result<Option<String>, Fault> {
+    user_home_via(name, super::repo::helper_output)
+}
+
+/// [`user_home`] with `run` in place of [`super::repo::helper_output`].
+fn user_home_via(
+    name: &str,
+    run: impl FnOnce(Command) -> Option<(bool, Vec<u8>)>,
+) -> Result<Option<String>, Fault> {
     if name.contains('\0') {
         return Err(Fault::new("ValueError", "embedded null character"));
     }
@@ -113,8 +121,14 @@ fn user_home(name: &str) -> Result<Option<String>, Fault> {
     }
     let mut sh = Command::new("/bin/sh");
     sh.arg("-c").arg(format!("printf '%s' ~{name}"));
-    let Some((ok, stdout)) = super::repo::helper_output(sh) else {
-        return Ok(None);
+    // A shell that cannot start or outlives the limit is not "no such user":
+    // leaving `~name` unexpanded would place the path under cwd and pass a file
+    // outside the repository, so it asks through the internal-error path.
+    let Some((ok, stdout)) = run(sh) else {
+        return Err(Fault::new(
+            "OSError",
+            format!("cannot look up the home directory of {name:?}"),
+        ));
     };
     let home = String::from_utf8_lossy(&stdout).into_owned();
     if !ok || home == format!("~{name}") {
@@ -265,6 +279,26 @@ fn utf8_error_message(bytes: &[u8], e: &std::str::Utf8Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `~user` lookup that cannot run is an internal error (an ask), never
+    /// "no such user", which would leave the path under cwd (fail open).
+    #[test]
+    fn a_failed_home_lookup_is_a_fault() {
+        let fault = user_home_via("root", |_| None).expect_err("a fault");
+        assert_eq!(fault.kind, "OSError");
+        assert_eq!(
+            user_home_via("root", |_| Some((true, b"~root".to_vec()))),
+            Ok(None)
+        );
+        assert_eq!(
+            user_home_via("root", |_| Some((false, Vec::new()))),
+            Ok(None)
+        );
+        assert_eq!(
+            user_home_via("root", |_| Some((true, b"/var/root".to_vec()))),
+            Ok(Some("/var/root".to_string()))
+        );
+    }
 
     #[test]
     fn decode_errors_read_like_python() {

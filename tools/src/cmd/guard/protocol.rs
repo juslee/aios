@@ -39,12 +39,19 @@
 //! characters, so R5's shadow should expect it as a source of disagreement:
 //!
 //! - the guard's `\d`, `\w` and `\b` ([`crate::pyre`]) and `str.isprintable`
-//!   ([`crate::pystr`]) follow Unicode 16.0 (CPython 3.14); the oracle's CPython
-//!   3.13 uses Unicode 15.1, so a character assigned in 16.0 (Garay, say) next
-//!   to a keyword can decide differently.
+//!   ([`crate::pystr`]) follow Unicode 16.0 (CPython 3.14). The oracle follows
+//!   its interpreter's version (15.1 for CPython 3.13, 13.0 for the Mac's
+//!   `/usr/bin/python3` 3.9), so a character assigned after that version
+//!   (Garay, say) next to a keyword, or in a reason's `repr`, can decide or
+//!   print differently.
 //!
-//! And one no real input reaches:
+//! And two no real input reaches:
 //!
+//! - resource limits Python does not have: a helper the port runs where Python
+//!   works in-process (`date`, `id`, `/bin/sh` for `~user`) is killed after
+//!   4 s, and a thread that cannot start makes the git query `None` or the
+//!   payload unreadable (an ask). A failed `~user` lookup asks; the others give
+//!   the result Python gives when that lookup fails;
 //! - a panic (a broken invariant; Python has no such path) asks through
 //!   [`fail_closed`] with Python's exit 0 and reason prefix, but Rust's panic
 //!   hook also prints the panic on stderr, where Python's `except Exception`

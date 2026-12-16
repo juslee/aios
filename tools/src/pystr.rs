@@ -184,7 +184,8 @@ pub fn is_digit(s: &str) -> bool {
 /// `str.isprintable()` for one non-ASCII character: not in the categories Cc,
 /// Cf, Cs, Co, Cn, Zl, Zp or Zs. The `regex` crate's tables are Unicode 16.0, so
 /// a character assigned after the interpreter's Unicode version counts as
-/// printable here and as `Cn` there (no command the guard reads depends on it).
+/// printable here and as `Cn` there, so a sed script holding one gets a
+/// different `repr` in a reason (`guard::protocol` lists this divergence).
 fn is_printable(c: char) -> bool {
     static NON_PRINTABLE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\A[\p{C}\p{Zl}\p{Zp}\p{Zs}]\z").expect("valid"));
