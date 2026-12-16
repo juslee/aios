@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::rc::Rc;
-use std::sync::LazyLock;
+use std::sync::{mpsc, LazyLock};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -288,33 +288,100 @@ impl Repo {
 /// Run `cmd` with its output captured: (exit code, stdout, stderr), or `None`
 /// when it cannot start or outlives `limit` (then it is killed, as
 /// `subprocess.run(timeout=...)` kills it).
+///
+/// The limit covers the pipes as well as the exit, as `communicate(timeout=)`
+/// does: a grandchild that keeps stdout or stderr open past the limit (a
+/// backgrounded `core.fsmonitor` command, say) gives `None`, and its reader
+/// thread is left to finish on its own instead of being joined.
 fn run_with_limit(mut cmd: Command, limit: Duration) -> Option<(Option<i32>, Vec<u8>, Vec<u8>)> {
-    let mut child = cmd.spawn().ok()?;
-    let out_reader = drain(child.stdout.take()?);
-    let err_reader = drain(child.stderr.take()?);
     let deadline = Instant::now() + limit;
+    let mut child = cmd.spawn().ok()?;
+    let give_up = |child: &mut std::process::Child| {
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        give_up(&mut child);
+        return None;
+    };
+    let (tx, rx) = mpsc::channel();
+    drain(stdout, 0, tx.clone());
+    drain(stderr, 1, tx);
+    let mut bufs: [Option<Vec<u8>>; 2] = [None, None];
+    while bufs.iter().any(Option::is_none) {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok((i, buf)) => bufs[i] = Some(buf),
+            Err(_) => {
+                give_up(&mut child);
+                return None;
+            }
+        }
+    }
     let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
+            Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(2)),
             _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
+                give_up(&mut child);
+                return None;
             }
         }
     };
-    let stdout = out_reader.join().unwrap_or_default();
-    let stderr = err_reader.join().unwrap_or_default();
-    status.map(|s| (s.code(), stdout, stderr))
+    let [Some(stdout), Some(stderr)] = bufs else {
+        return None;
+    };
+    Some((status.code(), stdout, stderr))
 }
 
 /// Read `pipe` to its end on a thread of its own, so a full pipe never blocks
-/// the child.
-fn drain(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+/// the child, and send it to `tx` tagged with `index`.
+fn drain(mut pipe: impl Read + Send + 'static, index: usize, tx: mpsc::Sender<(usize, Vec<u8>)>) {
     std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = pipe.read_to_end(&mut buf);
-        buf
-    })
+        let _ = tx.send((index, buf));
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sh(script: &str) -> Command {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    }
+
+    #[test]
+    fn a_quick_command_gives_its_output() {
+        let got = run_with_limit(sh("echo out; echo err >&2; exit 3"), Duration::from_secs(4));
+        assert_eq!(got, Some((Some(3), b"out\n".to_vec(), b"err\n".to_vec())));
+    }
+
+    #[test]
+    fn a_slow_command_is_killed_at_the_limit() {
+        let start = Instant::now();
+        assert_eq!(
+            run_with_limit(sh("sleep 30"), Duration::from_millis(300)),
+            None
+        );
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    /// `communicate(timeout=)` bounds the pipe reads too: a grandchild that
+    /// keeps stderr open after the command exits must not hold the guard.
+    #[test]
+    fn a_grandchild_holding_a_pipe_does_not_outlast_the_limit() {
+        let start = Instant::now();
+        let got = run_with_limit(
+            sh("sleep 30 >/dev/null & echo out"),
+            Duration::from_millis(300),
+        );
+        assert_eq!(got, None);
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
 }

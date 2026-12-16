@@ -1,7 +1,9 @@
 //! `aios guard`: the Rust port of `.claude/hooks/git-push-guard.py` (R5).
 //!
-//! The port is exact (plan D1): every decision, exit code and reason byte is the
-//! Python guard's, the gaps of issue #241 included, until the R5b cutover. Each
+//! The port is exact (D1 of
+//! `docs/knowledge/decisions/2026-12-16-jl-guard-port-exact-parity-and-shadow.md`):
+//! every decision, exit code and reason byte is the Python guard's, the gaps of
+//! issue #241 included, until the R5b cutover. Each
 //! module names the Python lines it ports.
 //!
 //! - [`shell`]: the shell model (`ShellParser`, `brace_expand`, `parse_commands`).
@@ -58,13 +60,13 @@ pub fn run(
     let mut input = Vec::new();
     let input = stdin.read_to_end(&mut input).map(|_| input);
     let getcwd = || std::env::current_dir().map(|d| d.to_string_lossy().into_owned());
-    let response = protocol::respond(input, env, getcwd);
+    let response = protocol::fail_closed(|| protocol::respond(input, env, getcwd));
     protocol::write(&response, out, err).unwrap_or(1)
 }
 
 /// `decide(command, cwd, ctx)`: the verdict for one command text, or the Python
 /// exception that escaped the analysis. Text the guard cannot parse asks when
-/// it mentions anything a rule covers (the keyword gate, plan D4).
+/// it mentions anything a rule covers (the keyword gate, the ADR's D4).
 pub fn decide(command: &str, cwd: &str, ctx: &Ctx) -> Result<Verdict, pyos::Fault> {
     let mut ctx = ctx.clone();
     if ctx.cwd.is_empty() {
@@ -384,7 +386,7 @@ mod tests {
         );
     }
 
-    /// Two gaps of the Python guard that the port keeps (plan D1), pinned at
+    /// Two gaps of the Python guard that the port keeps (the ADR's D1), pinned at
     /// today's decision for R5c: a script named soak-qemu.sh run with
     /// --classify is never read, and a qemu-lock.sh outside the trusted
     /// locations decides its `run` as the wrapper, so the QEMU start it

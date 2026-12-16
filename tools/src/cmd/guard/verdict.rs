@@ -1,5 +1,5 @@
 //! The guard's decision (`Verdict`, git-push-guard.py L958-981), with the rule
-//! tags the shadow logs for coverage (plan step 7b).
+//! tags R5's shadow logs for coverage.
 
 use std::collections::BTreeSet;
 

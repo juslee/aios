@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-//! The guard parity fixture (R5, plan step 2): replays the scenarios in
+//! The guard parity fixture (R5): replays the scenarios in
 //! `tests/fixtures/guard/cases.jsonl` and runs a guard on each check.
 //!
 //! A scenario is one Python guard unit test. Its `setup` names the fixture the
@@ -40,7 +40,7 @@ pub fn fixture_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/guard/cases.jsonl")
 }
 
-/// The shell parse table (plan step 3): one `{text, depth, commands | error}`
+/// The shell parse table: one `{text, depth, commands | error}`
 /// object per line, recorded from the Python guard's `parse_commands`.
 pub fn shell_fixture_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/guard/shell.jsonl")

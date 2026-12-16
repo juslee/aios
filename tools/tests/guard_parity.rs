@@ -1,4 +1,4 @@
-//! Guard parity (R5, plan steps 2 and 8): the fixture of every decision the
+//! Guard parity (R5): the fixture of every decision the
 //! Python guard's unit tests make (`tests/fixtures/guard/cases.jsonl`) and the
 //! hook output the Python guard gives on each (`tests/golden/guard/`).
 //!

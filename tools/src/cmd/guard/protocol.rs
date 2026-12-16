@@ -171,6 +171,24 @@ fn get<'a>(payload: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a
     payload.get(key).filter(|v| !v.is_null())
 }
 
+/// `respond()` guarded the way `main()`'s `except Exception` guards Python's
+/// analysis: a panic (an invariant broken by some input) asks with the
+/// `git-push-guard error: ` prefix instead of exiting 101, which Claude Code
+/// would treat as a non-blocking hook error and so fail open.
+pub fn fail_closed(respond: impl FnOnce() -> Response) -> Response {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(respond)).unwrap_or_else(|panic| {
+        let msg = panic
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        Response::ask(
+            verdict::ERROR,
+            format!("git-push-guard error: panic: {msg}"),
+        )
+    })
+}
+
 /// `main()` up to `emit`: the response to the raw stdin bytes, with `env` the
 /// process environment and `getcwd` the process's working directory.
 pub fn respond(
@@ -433,6 +451,23 @@ mod tests {
                 tags: BTreeSet::from([verdict::ERROR]),
             }
         );
+    }
+
+    /// Python has no panic; its nearest kin, an exception escaping the
+    /// analysis, asks. A panic must ask too, never exit 101 (fail open).
+    #[test]
+    fn a_panic_asks() {
+        let response = fail_closed(|| panic!("broken invariant"));
+        assert_eq!(
+            response,
+            Response::Decide {
+                level: Level::Ask,
+                reason: "git-push-guard error: panic: broken invariant".to_string(),
+                tags: BTreeSet::from([verdict::ERROR]),
+            }
+        );
+        assert_eq!(response.exit_code(), 0);
+        assert_eq!(fail_closed(|| Response::Pass), Response::Pass);
     }
 
     #[test]
