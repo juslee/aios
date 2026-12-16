@@ -187,10 +187,10 @@ fn review_threads_pages_past_100() {
     let calls = r.calls.borrow();
     assert_eq!(calls.len(), 2);
     assert!(!calls[0].iter().any(|a| a.starts_with("c=")));
-    assert!(calls[1].contains(&"c=CURSOR1".to_string()));
+    assert!(calls[1].iter().any(|a| a == "c=CURSOR1"));
     for c in calls.iter() {
-        assert!(c.contains(&"owner=o".to_string()) && c.contains(&"name=n".to_string()));
-        assert!(c.contains(&"n=5".to_string()));
+        assert!(c.iter().any(|a| a == "owner=o") && c.iter().any(|a| a == "name=n"));
+        assert!(c.iter().any(|a| a == "n=5"));
     }
 }
 
