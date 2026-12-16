@@ -19,7 +19,7 @@
 
 use shared::compositor::{
     hit_zone, route_event_with_shell, CompositorEvent, HitZone, RouteTarget, SurfaceId,
-    WindowDecoration,
+    SurfaceLayer, WindowDecoration,
 };
 use shared::input::{InputEvent, MouseButton};
 
@@ -266,6 +266,21 @@ fn snapshot_focus_state(
 fn topmost_at(px: i32, py: i32, deco: &WindowDecoration) -> Option<(SurfaceId, HitZone)> {
     let z = WINDOW_Z_ORDER.lock();
     let table = SURFACE_TABLE.lock();
+    // Panel-layer surfaces (Status Strip, Taskbar) are composed above every
+    // window but are not in WINDOW_Z_ORDER, so test them first, topmost
+    // (highest layer_seq) first. Panels have no decorations: a hit is
+    // always Content.
+    if let Some(panel) = table
+        .iter()
+        .filter_map(|s| s.as_ref())
+        .filter(|s| matches!(s.layer, SurfaceLayer::Panel) && s.state.is_visible())
+        .filter(|s| {
+            px >= s.x && py >= s.y && (px - s.x) < s.width as i32 && (py - s.y) < s.height as i32
+        })
+        .max_by_key(|s| s.layer_seq)
+    {
+        return Some((panel.id, HitZone::Content));
+    }
     for id in z.iter_top_down() {
         if id.is_none() {
             continue;

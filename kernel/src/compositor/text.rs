@@ -20,6 +20,15 @@ pub const TITLE_GLYPH_WIDTH: i32 = 8;
 /// Glyph cell height for the title-bar font.
 pub const TITLE_GLYPH_HEIGHT: i32 = 16;
 
+/// Length of `FONT_8X16_PSF2`.
+const FONT_8X16_PSF2_LEN: usize = shared::font::psf2_len_for_psf1(FONT_8X16);
+
+/// The spleen 8×16 face converted from PSF1 to PSF2 at compile time.
+/// `spleen-font` 0.2.0 swaps the PSF1 mode and charsize bytes and reads
+/// `FONT_8X16` as 3-row glyphs, which garbles every character; its PSF2
+/// parser is correct. See `shared::font`.
+static FONT_8X16_PSF2: [u8; FONT_8X16_PSF2_LEN] = shared::font::psf1_to_psf2(FONT_8X16);
+
 /// Cached spleen 8×16 font instance. The `PSF2Font` constructor allocates
 /// a small lookup table so we keep one instance per kernel rather than
 /// reconstructing it on every redraw.
@@ -32,7 +41,7 @@ static TITLE_FONT: Mutex<Option<PSF2Font<'static>>> = Mutex::new(None);
 fn with_font<R>(f: impl FnOnce(&mut PSF2Font<'static>) -> R) -> Option<R> {
     let mut slot = TITLE_FONT.lock();
     if slot.is_none() {
-        match PSF2Font::new(FONT_8X16) {
+        match PSF2Font::new(&FONT_8X16_PSF2) {
             Ok(font) => *slot = Some(font),
             Err(_) => return None,
         }
