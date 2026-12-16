@@ -1571,6 +1571,7 @@ AIOS uses [just](https://just.systems/) as its build system wrapper. All recipes
 | `just debug` | Launch QEMU paused with GDB server on `tcp::1234` |
 | `just soak` | Boot N times in a row (or interleave 2–4 checkouts with `--arm`) and classify each boot (PCZERO/PANIC-LOCK/PANIC/EXCEPTION/WEDGE-STUCK/WEDGE-ALIVE/INCONCLUSIVE/DEGRADED/CLEAN); see §5.6 |
 | `just test` | Run host-side unit tests (shared crate only; excludes the tools crate, which is tested separately with `cargo test -p aios-tools`, CI's Tools (host) job) |
+| `just guard-test` | Run the Python guard's unit tests: `/usr/bin/python3 -m unittest discover -s .claude/hooks/tests -v`, the oracle the Rust port (R5) is compared against; CI's Tools (host) job runs it, and R5b removes it with the guard |
 | `just tools` | Build the host tools binary (`cargo build --release -p aios-tools --target-dir target/tools`), then install it at `target/tools/installed/aios` by atomic rename, with the provenance stamp `installed/aios.stamp` beside it; `.claude/hooks/aios` runs it (in a worktree, the shim runs the main checkout's build; to test a branch's own build, set `AIOS_TOOLS_BIN=$PWD/target/tools/installed/aios`) |
 | `just clippy` | Run clippy on kernel and stub targets with `-D warnings`, plus host clippy on the tools crate |
 | `just fmt` | Format code with `cargo fmt` |
@@ -2411,6 +2412,7 @@ Agent teams and skills are configured in:
 - **`.claude/rules/*.md`** — project rules Claude Code auto-loads (`01-code-conventions` … `11-teams`)
 - **`.claude/workflows/`** — `audit-loop.js`, one audit round of read-only lenses and skeptics, run by `/audit-loop`
 - **`tools/src/cmd/hook/`** — the `aios hook` programs (`repeat-error`, `path-guard`, `route-shadow`, `route-outcome`); design and limits in `docs/knowledge/decisions/2026-10-06-jl-model-routing-hooks.md`
+- **`tools/src/cmd/guard/`** — `aios guard`, the Rust port of `.claude/hooks/git-push-guard.py` (Tools R5a): same decisions, exit codes and reason bytes, checked against the live Python guard by `tools/tests/guard_parity.rs`. Not wired yet: settings still run the Python guard until R5b. Design in `docs/knowledge/decisions/2026-12-16-jl-guard-port-exact-parity-and-shadow.md`, accepted divergences in `guard::protocol`'s module docs
 - **`.claude/skills/*/SKILL.md`** — skill definitions (frontmatter + step-by-step instructions)
 - **`.claude/skills/justin/`** — the `justin` skills-dir plugin (`.claude-plugin/plugin.json` + `skills/<name>/SKILL.md`). Claude Code loads it in place as `justin@skills-dir` in a trusted workspace (no marketplace or install step) and its skills run as `/justin:<name>`; `claude plugin list` shows it
 - **`.claude/CLAUDE.md`** § Team & Agent Architecture — authoritative summary of all agents and skills
