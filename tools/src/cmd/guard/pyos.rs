@@ -8,7 +8,7 @@
 
 use std::fmt;
 use std::fs;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use crate::{paths, pystr};
 
@@ -111,17 +111,13 @@ fn user_home(name: &str) -> Result<Option<String>, Fault> {
     if !portable || name.starts_with('-') {
         return Ok(None);
     }
-    let Ok(out) = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(format!("printf '%s' ~{name}"))
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    else {
+    let mut sh = Command::new("/bin/sh");
+    sh.arg("-c").arg(format!("printf '%s' ~{name}"));
+    let Some((ok, stdout)) = super::repo::helper_output(sh) else {
         return Ok(None);
     };
-    let home = String::from_utf8_lossy(&out.stdout).into_owned();
-    if !out.status.success() || home == format!("~{name}") {
+    let home = String::from_utf8_lossy(&stdout).into_owned();
+    if !ok || home == format!("~{name}") {
         return Ok(None);
     }
     Ok(Some(home))

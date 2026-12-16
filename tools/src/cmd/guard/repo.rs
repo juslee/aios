@@ -285,6 +285,21 @@ impl Repo {
     }
 }
 
+/// How long a helper the port runs where Python works in-process (`date`, `id`,
+/// `/bin/sh` for `~user`) may take: [`GIT_TIMEOUT`], so no child of the guard
+/// can hold the hook past its own limit.
+const HELPER_TIMEOUT: Duration = GIT_TIMEOUT;
+
+/// Run a helper with stdin null and its output captured: (it exited 0, stdout),
+/// or `None` when it cannot start or outlives [`HELPER_TIMEOUT`].
+pub(super) fn helper_output(mut cmd: Command) -> Option<(bool, Vec<u8>)> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let (code, stdout, _) = run_with_limit(cmd, HELPER_TIMEOUT)?;
+    Some((code == Some(0), stdout))
+}
+
 /// Run `cmd` with its output captured: (exit code, stdout, stderr), or `None`
 /// when it cannot start or outlives `limit` (then it is killed, as
 /// `subprocess.run(timeout=...)` kills it).
@@ -305,8 +320,10 @@ fn run_with_limit(mut cmd: Command, limit: Duration) -> Option<(Option<i32>, Vec
         return None;
     };
     let (tx, rx) = mpsc::channel();
-    drain(stdout, 0, tx.clone());
-    drain(stderr, 1, tx);
+    if drain(stdout, 0, tx.clone()).is_err() || drain(stderr, 1, tx).is_err() {
+        give_up(&mut child);
+        return None;
+    }
     let mut bufs: [Option<Vec<u8>>; 2] = [None, None];
     while bufs.iter().any(Option::is_none) {
         match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
@@ -334,13 +351,21 @@ fn run_with_limit(mut cmd: Command, limit: Duration) -> Option<(Option<i32>, Vec
 }
 
 /// Read `pipe` to its end on a thread of its own, so a full pipe never blocks
-/// the child, and send it to `tx` tagged with `index`.
-fn drain(mut pipe: impl Read + Send + 'static, index: usize, tx: mpsc::Sender<(usize, Vec<u8>)>) {
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = pipe.read_to_end(&mut buf);
-        let _ = tx.send((index, buf));
-    });
+/// the child, and send it to `tx` tagged with `index`. An error when no thread
+/// can start (Python's `communicate` needs none, so the caller gives up as on
+/// an `OSError`).
+fn drain(
+    mut pipe: impl Read + Send + 'static,
+    index: usize,
+    tx: mpsc::Sender<(usize, Vec<u8>)>,
+) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            let _ = tx.send((index, buf));
+        })
+        .map(drop)
 }
 
 #[cfg(test)]

@@ -942,15 +942,11 @@ fn read_capped(full: &str) -> Result<Option<String>, Fault> {
 /// `os.getuid()`, through `id -u` (the standard library has no `getuid`).
 fn uid() -> Option<String> {
     static UID: LazyLock<Option<String>> = LazyLock::new(|| {
-        let out = std::process::Command::new("id")
-            .arg("-u")
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        let uid = String::from_utf8(out.stdout).ok()?.trim().to_string();
-        (out.status.success() && !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit()))
-            .then_some(uid)
+        let mut id = std::process::Command::new("id");
+        id.arg("-u");
+        let (ok, stdout) = super::repo::helper_output(id)?;
+        let uid = String::from_utf8(stdout).ok()?.trim().to_string();
+        (ok && !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit())).then_some(uid)
     });
     UID.clone()
 }

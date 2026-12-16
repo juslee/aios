@@ -13,7 +13,7 @@ use super::analyzer::{basename, partition, unresolved, Analyzer, Flow, State, St
 use super::git_rules::{git_env_risky, scan_git_options};
 use super::pattern::{ci, re, B_AFTER, PID_FINDER};
 use super::pyos::{self, Fault};
-use super::repo::Repo;
+use super::repo::{self, Repo};
 use super::shell::{Command, Expanded, ParseError, MAX_DEPTH};
 use super::shlex;
 use super::verdict;
@@ -369,16 +369,12 @@ fn local_minute(value: &str) -> Option<String> {
     } else {
         date.arg("-d").arg(format!("@{seconds}"));
     }
-    let out = date
-        .arg("+%Y-%m-%d %H:%M")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
+    date.arg("+%Y-%m-%d %H:%M");
+    let (ok, stdout) = repo::helper_output(date)?;
+    if !ok {
         return None;
     }
-    let text = String::from_utf8(out.stdout).ok()?;
+    let text = String::from_utf8(stdout).ok()?;
     Some(text.trim_end_matches('\n').to_string())
 }
 

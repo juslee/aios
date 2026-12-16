@@ -10,6 +10,9 @@
 //! classes `\s` and `\d` are `crate::pyre`'s; `is_space` and `is_decimal_char`
 //! are the same two classes for one character.
 //!
+//! The guard port also needs `str.isdigit()` ([`is_digit`]), `str.isprintable()`
+//! and `repr()` ([`repr`]).
+//!
 //! Digits are Python's decimal digits: every Unicode Nd character (`١`, `３`, ...),
 //! not only ASCII, as for `\d`, `str.isdecimal()` and `int()`. Accepted divergences
 //! (no tracked file reaches them):
@@ -17,10 +20,12 @@
 //! - check.py tests its table cells with `str.isdigit()`, which is also true for
 //!   the 128 characters of Numeric_Type=Digit that are not decimal (superscripts
 //!   such as `²`, circled digits such as `①`); `int()` rejects those with
-//!   `ValueError`. The ports test `is_decimal` instead, because neither Rust std nor
-//!   the `regex` crate exposes Numeric_Type and matching it would need a hand-kept
-//!   Unicode table. The call sites list what check.py does with such a cell (exit 2,
-//!   or counting a §8 row) where aios skips it.
+//!   `ValueError`. The docs-check port tests `is_decimal` instead; the call sites
+//!   list what check.py does with such a cell (exit 2, or counting a §8 row) where
+//!   aios skips it. The guard port needs `str.isdigit()` exactly and has it:
+//!   [`is_digit`] adds the hand-kept CPython 3.13 table `DIGIT_NOT_DECIMAL`
+//!   (neither Rust std nor the `regex` crate exposes Numeric_Type). docs-check
+//!   could switch to it in a follow-up.
 //! - `parse_uint` treats a number that does not fit `u64` as no match, and
 //!   CPython 3.11+'s `int()` raises past 4300 digits, so at every site ported
 //!   through these helpers, check.py exits 2 where aios parses, saturates or

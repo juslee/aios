@@ -52,9 +52,10 @@ pub fn golden_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/guard")
 }
 
-/// One Python unit test, as replayable steps.
+/// One scenario (a Python unit test, a #241 scenario or an adversarial
+/// corpus), as replayable steps.
 pub struct Scenario {
-    /// `Class.test_name`.
+    /// `Class.test_name` (`Gap241.*` and `Corpus.*` included).
     pub id: String,
     pub setup: String,
     pub steps: Vec<Value>,

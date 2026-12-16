@@ -1,9 +1,11 @@
-//! Guard parity (R5): the fixture of every decision the
-//! Python guard's unit tests make (`tests/fixtures/guard/cases.jsonl`) and the
-//! hook output the Python guard gives on each (`tests/golden/guard/`).
+//! Guard parity (R5): the fixture of every decision the Python guard's unit
+//! tests make, plus the #241 scenarios and adversarial corpora
+//! (`tests/fixtures/guard/cases.jsonl`), and the hook output the Python guard
+//! gives on each (`tests/golden/guard/`).
 //!
 //! - `goldens_match_python_tests`: every golden's decision (and, for raw hook
-//!   calls, its exit code) is the one the unit test saw. Runs no guard.
+//!   calls, its exit code) is the fixture's `expect`: the one the unit test saw,
+//!   or Python's recorded decision for a #241 or corpus row. Runs no guard.
 //! - `python_reproduces_goldens`: the Python guard of this checkout, run as the
 //!   hook entry runs it, still prints the goldens byte for byte, once its stderr
 //!   drops the interpreter's own warning records (`PYTHON_WARNINGS`), which are

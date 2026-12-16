@@ -56,8 +56,9 @@ const SCAN_STACK_BYTES: usize = 256 << 20;
 
 /// `json.loads(text)` for a `str`. The scanner runs on its own thread with a
 /// [`SCAN_STACK_BYTES`] stack, so the nesting limit is Python's and not the
-/// caller's stack size; only when no thread can start does it run on the
-/// caller's.
+/// caller's stack size. When no thread can start, the payload is unreadable
+/// (an ask): scanning on the caller's stack could overflow it, and a stack
+/// overflow aborts the process, which the hook would read as a pass.
 pub fn loads(text: &str) -> Result<Value, LoadError> {
     std::thread::scope(|scope| {
         let scanner = std::thread::Builder::new()
@@ -68,7 +69,9 @@ pub fn loads(text: &str) -> Result<Value, LoadError> {
             Ok(handle) => handle
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-            Err(_) => loads_here(text),
+            Err(_) => Err(LoadError::Value(
+                "cannot start the JSON scanner thread".to_string(),
+            )),
         }
     })
 }
