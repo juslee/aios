@@ -799,7 +799,16 @@ fn two_prs_in_one_run_are_reviewed_in_order() {
     let first = o.stdout.find("pr #2 @ ").expect("pr 2");
     let second = o.stdout.find("pr #1 @ ").expect("pr 1");
     assert!(first < second, "{}", dump(&o));
-    assert_eq!(o.claude_calls.len(), 6);
+    assert_eq!(
+        o.claude_calls.len(),
+        6,
+        "{}\n--- calls (seq, stage, k)\n{:?}",
+        dump(&o),
+        o.claude_calls
+            .iter()
+            .map(|c| (&c.seq, &c.stage, c.k))
+            .collect::<Vec<_>>()
+    );
     assert_eq!(o.run_dirs(1).len(), 1);
     assert_eq!(o.run_dirs(2).len(), 1);
     // The first PR's lenses ran before the second's.
