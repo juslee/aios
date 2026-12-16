@@ -183,7 +183,13 @@ fn concurrent_calls_get_distinct_directories_and_counters() {
         })
         .collect();
     for child in children {
-        assert!(child.wait_with_output().expect("wait").status.success());
+        let out = child.wait_with_output().expect("wait");
+        assert!(
+            out.status.success(),
+            "{:?}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     let calls = bench.claude.calls();
     let seqs: BTreeSet<_> = calls.iter().map(|c| c.seq.clone()).collect();
