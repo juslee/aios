@@ -819,7 +819,7 @@ mod tests {
             json!({"statusCheckRollup": "x", "labels": 3}),
         ] {
             let b = blockers(&pr, Some(&none), Some(0));
-            assert!(b.contains(&"no checks reported".to_string()), "{pr}");
+            assert!(b.iter().any(|i| i == "no checks reported"), "{pr}");
             let lines = pr_lines(&pr, None, None);
             assert!(lines[2].starts_with("  merge-ready: no ("), "{pr}");
         }
