@@ -212,6 +212,34 @@ impl FakeClaude {
         dirs.sort();
         dirs.iter().filter_map(|d| read_claude_call(d)).collect()
     }
+
+    /// Every call, once no fake is running: a call directory that cannot be
+    /// read is a harness failure, not one still being filled.
+    pub fn finished_calls(&self) -> Vec<ClaudeCall> {
+        let dir = self.root.join("claude-calls");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut dirs: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+        dirs.sort();
+        dirs.iter()
+            .map(|d| {
+                read_claude_call(d).unwrap_or_else(|| {
+                    let files: Vec<String> = std::fs::read_dir(d)
+                        .map(|f| {
+                            f.filter_map(Result::ok)
+                                .map(|e| {
+                                    let len = e.metadata().map(|m| m.len()).unwrap_or(0);
+                                    format!("{} ({len} bytes)", e.file_name().to_string_lossy())
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    panic!("an unreadable fake-claude call {}: {files:?}", d.display())
+                })
+            })
+            .collect()
+    }
 }
 
 fn read_claude_call(dir: &Path) -> Option<ClaudeCall> {
@@ -630,7 +658,12 @@ impl Rig {
     pub fn outcome(self, code: i32, stdout: &[u8], stderr: &[u8]) -> Outcome {
         let after = self.snapshot();
         let gh_calls = self.gh.calls();
-        let claude_calls = self.claude.calls();
+        // An interrupted run (SIGINT, SIGTERM) kills a fake mid-write.
+        let claude_calls = if matches!(code, 130 | 143) {
+            self.claude.calls()
+        } else {
+            self.claude.finished_calls()
+        };
         Outcome {
             code,
             stdout: String::from_utf8_lossy(stdout).into_owned(),
