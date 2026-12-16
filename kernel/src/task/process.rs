@@ -106,6 +106,10 @@ pub type ProcessTable = [ProcessControl; MAX_PROCESSES];
 
 /// Every slot Empty and never used, slot `i` holding pid `i`. Evaluated at
 /// compile time, so no table-sized value is ever built on a stack.
+// The only caller is `PROCESS_TABLE`'s static initializer, which is
+// const-evaluated: clippy's unoptimized stack-frame estimate (about 1.2 MB,
+// lint added in nightly-2026-12-15) never applies to a runtime frame.
+#[allow(clippy::large_unopt_stack_frames)]
 const fn empty_table() -> ProcessTable {
     let mut table = [const { ProcessControl::empty(ProcessId(0)) }; MAX_PROCESSES];
     let mut i = 0;
