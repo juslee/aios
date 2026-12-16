@@ -1,5 +1,6 @@
 //! `aios`: AIOS host tooling: `aios brief` and `aios checkpoint` (R3), `aios docs-check`
-//! (R1), `aios hook` (model routing) and `aios soak` (R4); later PRs add subcommands.
+//! (R1), `aios hook` (model routing), `aios loop` (R2) and `aios soak` (R4); later PRs
+//! add subcommands.
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;
@@ -29,6 +30,8 @@ enum Command {
     DocsCheck(aios_tools::cmd::docs_check::Args),
     /// Claude Code hook programs: read one JSON payload on stdin; exit 0 on every payload (a usage error exits 2)
     Hook(aios_tools::cmd::hook::Args),
+    /// The PR loop: model-assisted review of pull requests, read-only (see `aios loop review --help`)
+    Loop(aios_tools::cmd::pr_loop::Args),
     /// Boot AIOS repeatedly under QEMU and classify every boot (see `aios soak --help`)
     #[command(name = "soak", disable_help_flag = true)]
     Soak(aios_tools::cmd::soak::Args),
@@ -72,6 +75,9 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Command::Loop(args) => run_command("loop", |cwd, out, err| {
+            aios_tools::cmd::pr_loop::run(&args, cwd, out, err)
+        }),
         Command::Brief(_) => raw_command("brief", aios_tools::cmd::brief::run),
         Command::Checkpoint(_) => raw_command("checkpoint", aios_tools::cmd::checkpoint::run),
         Command::Soak(_) => raw_command("soak: error", aios_tools::cmd::soak::run),
@@ -85,6 +91,17 @@ type RawRun = fn(&[OsString], &Path, &mut dyn Write, &mut dyn Write) -> anyhow::
 /// command itself: clap only has to accept them (and drops a leading `--`, which the
 /// soak command line treats as the end of its options). `prefix` starts every message.
 fn raw_command(prefix: &str, run: RawRun) -> ExitCode {
+    let raw: Vec<OsString> = std::env::args_os().skip(2).collect();
+    run_command(prefix, |cwd, out, err| run(&raw, cwd, out, err))
+}
+
+/// Run a subcommand in the current directory with locked stdout and stderr, and map
+/// its result (and a failed flush of stdout) to the exit code. `prefix` starts every
+/// message.
+fn run_command(
+    prefix: &str,
+    run: impl FnOnce(&Path, &mut dyn Write, &mut dyn Write) -> anyhow::Result<u8>,
+) -> ExitCode {
     let cwd = match std::env::current_dir() {
         Ok(dir) => dir,
         Err(err) => {
@@ -92,12 +109,11 @@ fn raw_command(prefix: &str, run: RawRun) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let raw: Vec<OsString> = std::env::args_os().skip(2).collect();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     let stderr = std::io::stderr();
     let mut err = stderr.lock();
-    let result = run(&raw, &cwd, &mut out, &mut err);
+    let result = run(&cwd, &mut out, &mut err);
     let flushed = out.flush();
     match (result, flushed) {
         (Ok(code), Ok(())) => ExitCode::from(code),
