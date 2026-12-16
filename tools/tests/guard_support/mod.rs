@@ -2,13 +2,15 @@
 //! The guard parity fixture (R5): replays the scenarios in
 //! `tests/fixtures/guard/cases.jsonl` and runs a guard on each check.
 //!
-//! A scenario is one Python guard unit test. Its `setup` names the fixture the
+//! A scenario is one Python guard unit test, one #241 scenario (`Gap241.*`) or
+//! one adversarial corpus (`Corpus.*`). Its `setup` names the fixture the
 //! test class builds (`repo`: a clone with `main` and `claude/x` pushed to a bare
 //! origin; `team`: that plus the three worktrees of `TeamCase`), and its `steps`
 //! are, in the test's own order, filesystem and git operations and checks.
 //! A check is a hook call: a Bash payload (`bash`), an Agent, Task or
 //! EnterWorktree payload (`tool`), or raw hook stdin (`stdin`), each with the
-//! environment it adds and the decision the Python test saw (`expect`).
+//! environment it adds and the decision Python gave (`expect`: what the unit test saw, or Python's
+//! recorded decision for a #241 or corpus row).
 //! Paths are written `{ROOT}` (the scenario's temporary directory) and `{REPO}`
 //! (this checkout).
 //!

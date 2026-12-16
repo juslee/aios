@@ -57,10 +57,23 @@ pub fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
+    let getcwd = || std::env::current_dir().map(|d| d.to_string_lossy().into_owned());
+    run_with(stdin, out, err, |input| {
+        protocol::respond(input, env, getcwd)
+    })
+}
+
+/// [`run`] with the decision `respond` makes from the stdin bytes, always under
+/// [`protocol::fail_closed`], so a panic in it asks instead of exiting 101.
+fn run_with(
+    stdin: &mut dyn Read,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    respond: impl FnOnce(std::io::Result<Vec<u8>>) -> protocol::Response,
+) -> u8 {
     let mut input = Vec::new();
     let input = stdin.read_to_end(&mut input).map(|_| input);
-    let getcwd = || std::env::current_dir().map(|d| d.to_string_lossy().into_owned());
-    let response = protocol::fail_closed(|| protocol::respond(input, env, getcwd));
+    let response = protocol::fail_closed(|| respond(input));
     protocol::write(&response, out, err).unwrap_or(1)
 }
 
@@ -96,9 +109,26 @@ mod tests {
     use super::*;
     use verdict::Level;
 
+    /// `run` goes through `fail_closed`: a panic in the decision exits 0 with
+    /// an ask on stdout and never 101, which Claude Code would let through.
+    #[test]
+    fn run_asks_when_the_decision_panics() {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run_with(&mut &b"{}"[..], &mut out, &mut err, |_| {
+            panic!("broken invariant")
+        });
+        assert_eq!(code, 0);
+        let out = String::from_utf8(out).expect("utf-8");
+        assert!(out.contains(r#""permissionDecision": "ask""#), "{out}");
+        assert!(
+            out.contains("git-push-guard error: panic: broken invariant"),
+            "{out}"
+        );
+    }
+
     /// A command, then its level, reasons and `push_deny` as Python's `decide`
-    /// gave them, then the rule tags the port adds (step 7b; Python has none,
-    /// so the tags are each reason's rule).
+    /// gave them, then the rule tags the port adds for R5's shadow coverage (Python has
+    /// none, so the tags are each reason's rule).
     type Row = (
         &'static str,
         Level,

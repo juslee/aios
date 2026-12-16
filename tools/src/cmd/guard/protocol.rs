@@ -34,6 +34,17 @@
 //!   command. In a word parsed deeper (`$(...)`, `bash -c`), Python fails up to
 //!   9 groups earlier, and Python 3.9 fails one group earlier with
 //!   ` while calling a Python object` after the message.
+//!
+//! Two more need no real input either:
+//!
+//! - the guard's `\d`, `\w` and `\b` ([`crate::pyre`]) and `str.isprintable`
+//!   ([`crate::pystr`]) follow Unicode 16.0 (CPython 3.14); the oracle's CPython
+//!   3.13 uses Unicode 15.1, so a character assigned in 16.0 can decide
+//!   differently;
+//! - a panic (a broken invariant; Python has no such path) asks through
+//!   [`fail_closed`] with Python's exit 0 and reason prefix, but Rust's panic
+//!   hook also prints the panic on stderr, where Python's `except Exception`
+//!   prints nothing.
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, Write};
