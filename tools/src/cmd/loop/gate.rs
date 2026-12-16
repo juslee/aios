@@ -38,19 +38,30 @@ pub fn normalise(path: &str) -> Result<String> {
 /// lossily: its prefix still decides the gate, so the answer fails closed.)
 pub fn changed_set(repo: &Path, head: &str) -> Result<BTreeSet<String>> {
     let base = merge_base(repo, "origin/main", head)?;
-    Ok(changed_paths(repo, &base, head)?
+    changed_between(repo, &base, head)
+}
+
+/// [`changed_set`] for a merge-base the caller already has.
+pub fn changed_between(repo: &Path, base: &str, head: &str) -> Result<BTreeSet<String>> {
+    Ok(changed_paths(repo, base, head)?
         .into_iter()
         .map(|c| c.path.to_string_lossy().into_owned())
         .collect())
 }
 
-/// The part of [`changed_set`] that is an input of the `aios` binary: sorted,
-/// unique. Non-empty means the PR is gated.
-pub fn gated_paths(repo: &Path, head: &str) -> Result<Vec<String>> {
-    Ok(changed_set(repo, head)?
-        .into_iter()
+/// The part of `changed` that is an input of the `aios` binary: sorted, unique.
+/// Non-empty means the PR is gated.
+pub fn gated(changed: &BTreeSet<String>) -> Vec<String> {
+    changed
+        .iter()
         .filter(|p| is_tools_input(p))
-        .collect())
+        .cloned()
+        .collect()
+}
+
+/// [`gated`] over [`changed_set`].
+pub fn gated_paths(repo: &Path, head: &str) -> Result<Vec<String>> {
+    Ok(gated(&changed_set(repo, head)?))
 }
 
 /// GitHub's file list disagrees with git's, or cannot be checked. The verdict

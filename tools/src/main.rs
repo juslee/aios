@@ -75,32 +75,9 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Command::Loop(args) => {
-            let cwd = match std::env::current_dir() {
-                Ok(dir) => dir,
-                Err(err) => {
-                    eprintln!("loop: cannot read the current directory: {err}");
-                    return ExitCode::from(2);
-                }
-            };
-            let stdout = std::io::stdout();
-            let mut out = stdout.lock();
-            let stderr = std::io::stderr();
-            let mut err = stderr.lock();
-            let result = aios_tools::cmd::pr_loop::run(&args, &cwd, &mut out, &mut err);
-            let flushed = out.flush();
-            match (result, flushed) {
-                (Ok(code), Ok(())) => ExitCode::from(code),
-                (Ok(_), Err(e)) => {
-                    let _ = writeln!(err, "loop: cannot write output: {e}");
-                    ExitCode::from(2)
-                }
-                (Err(e), _) => {
-                    let _ = writeln!(err, "loop: {e:#}");
-                    ExitCode::from(2)
-                }
-            }
-        }
+        Command::Loop(args) => run_command("loop", |cwd, out, err| {
+            aios_tools::cmd::pr_loop::run(&args, cwd, out, err)
+        }),
         Command::Brief(_) => raw_command("brief", aios_tools::cmd::brief::run),
         Command::Checkpoint(_) => raw_command("checkpoint", aios_tools::cmd::checkpoint::run),
         Command::Soak(_) => raw_command("soak: error", aios_tools::cmd::soak::run),
@@ -114,6 +91,17 @@ type RawRun = fn(&[OsString], &Path, &mut dyn Write, &mut dyn Write) -> anyhow::
 /// command itself: clap only has to accept them (and drops a leading `--`, which the
 /// soak command line treats as the end of its options). `prefix` starts every message.
 fn raw_command(prefix: &str, run: RawRun) -> ExitCode {
+    let raw: Vec<OsString> = std::env::args_os().skip(2).collect();
+    run_command(prefix, |cwd, out, err| run(&raw, cwd, out, err))
+}
+
+/// Run a subcommand in the current directory with locked stdout and stderr, and map
+/// its result (and a failed flush of stdout) to the exit code. `prefix` starts every
+/// message.
+fn run_command(
+    prefix: &str,
+    run: impl FnOnce(&Path, &mut dyn Write, &mut dyn Write) -> anyhow::Result<u8>,
+) -> ExitCode {
     let cwd = match std::env::current_dir() {
         Ok(dir) => dir,
         Err(err) => {
@@ -121,12 +109,11 @@ fn raw_command(prefix: &str, run: RawRun) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let raw: Vec<OsString> = std::env::args_os().skip(2).collect();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     let stderr = std::io::stderr();
     let mut err = stderr.lock();
-    let result = run(&raw, &cwd, &mut out, &mut err);
+    let result = run(&cwd, &mut out, &mut err);
     let flushed = out.flush();
     match (result, flushed) {
         (Ok(code), Ok(())) => ExitCode::from(code),

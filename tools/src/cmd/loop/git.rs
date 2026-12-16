@@ -42,7 +42,7 @@ fn stdout_of(mut cmd: Command, what: &str) -> Result<Vec<u8>> {
     if out.status.success() {
         return Ok(out.stdout);
     }
-    let line = out.stderr.split(|&b| b == b'\n').next().unwrap_or_default();
+    let line = crate::cmd::soak::host::first_line(&out.stderr);
     Err(anyhow!(
         "git {what} failed ({}): {}",
         out.status

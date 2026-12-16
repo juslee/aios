@@ -24,7 +24,7 @@ use std::io::ErrorKind;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -163,7 +163,7 @@ impl State {
     pub fn new_run_dir(&self, n: u64) -> Result<PathBuf> {
         let pr_dir = self.pr_dir(n);
         private_dir(&pr_dir)?;
-        let mut epoch = epoch_secs();
+        let mut epoch = crate::cmd::hook::unix_seconds();
         loop {
             let dir = pr_dir.join(format!("run-{epoch}"));
             match std::fs::create_dir(&dir) {
@@ -298,12 +298,6 @@ impl Drop for PrLock {
             let _ = std::fs::remove_dir(&self.dir);
         }
     }
-}
-
-fn epoch_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 /// `path` and its missing parents, mode 0700.

@@ -12,7 +12,7 @@
 use std::collections::BTreeSet;
 
 use super::config::{glob_to_regex, Config};
-use super::gather::{cap_bytes, Source};
+use super::gather::{cut_to_boundary, Source};
 
 /// The directories searched, in order.
 const DIRS: [&str; 2] = ["docs/knowledge/lessons", "docs/knowledge/decisions"];
@@ -170,7 +170,7 @@ pub fn select(source: &Source, config: &Config, changed: &BTreeSet<String>) -> L
             lessons.dropped.push(note.path);
             continue;
         }
-        let kept = cap_bytes(&note.text, per_note).len();
+        let kept = cut_to_boundary(&note.text, per_note).len();
         note.truncated = kept < note.text.len();
         note.text.truncate(kept);
         lessons.notes.push(note);

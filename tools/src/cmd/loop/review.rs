@@ -43,6 +43,9 @@ pub const LENSES: [&str; 3] = ["correctness", "security", "conventions"];
 /// The verify stage.
 pub const VERIFY: &str = "verify";
 
+/// Every stage of a round, in order: the lenses, then verify.
+pub const STAGES: [&str; 4] = [LENSES[0], LENSES[1], LENSES[2], VERIFY];
+
 /// The most findings one lens may report.
 const LENS_FINDING_CAP: usize = 15;
 
@@ -72,7 +75,7 @@ impl Prompts {
     /// Read `scripts/agent/prompts/<stage>.md` for every stage from `source`.
     pub fn load(source: &Source) -> Result<Prompts> {
         let mut templates = BTreeMap::new();
-        for stage in LENSES.iter().copied().chain([VERIFY]) {
+        for stage in STAGES {
             let name = if stage == VERIFY {
                 "verify".to_string()
             } else {
@@ -566,10 +569,10 @@ pub fn run_review(ctx: &ReviewCtx<'_>) -> std::result::Result<Review, Abort> {
         return Err(Abort::Interrupted(code));
     }
 
-    (ctx.kill_switch)().map_err(Abort::Stopped)?;
-
-    // Verify.
+    // Verify. (With no lens finding there is no verify call; the caller checks
+    // the kill switch again before the verdict.)
     if !lens_findings.is_empty() {
+        (ctx.kill_switch)().map_err(Abort::Stopped)?;
         let findings_json = lens_findings
             .iter()
             .map(|f| serde_json::to_value(f).unwrap_or(Value::Null))
@@ -897,7 +900,7 @@ mod tests {
             findings: "FINDINGS",
         };
         let prompts = prompts();
-        for stage in LENSES.iter().copied().chain([VERIFY]) {
+        for stage in STAGES {
             let text = prompts.render(stage, &vars).expect("renders");
             assert_eq!(
                 text.lines().next(),

@@ -37,9 +37,8 @@ impl Verdict {
     /// `ready`, `pending: <reasons>` or `needs-human: <reasons>`.
     pub fn line(&self) -> String {
         match self {
-            Verdict::Ready => "ready".to_string(),
-            Verdict::Pending(r) => format!("pending: {}", r.join("; ")),
-            Verdict::NeedsHuman(r) => format!("needs-human: {}", r.join("; ")),
+            Verdict::Ready => self.class().to_string(),
+            _ => format!("{}: {}", self.class(), self.reasons().join("; ")),
         }
     }
 

@@ -48,8 +48,8 @@ use self::claude::ClaudeCli;
 use self::config::Config;
 use self::gather::{gather, one_line, show_path, token, Facts, Fence, GatherCtx, Source};
 use self::git::{fetch_pr_head, worktree_add_detached, worktree_discard};
-use self::github::{pr_view, repo_slug, LOOP_GH_ENV};
-use self::review::{run_review, Abort, Prompts, Review, ReviewCtx, ReviewStatus, LENSES, VERIFY};
+use self::github::{pr_view, repo_slug, Slug, LOOP_GH_ENV};
+use self::review::{run_review, Abort, Prompts, Review, ReviewCtx, ReviewStatus, STAGES};
 use self::state::{common_dir, fork_check, quiet_check, team_owner_check, LockError, State};
 use self::verdict::{verdict, Inputs, Verdict};
 use crate::cmd::hook::write_atomic;
@@ -107,6 +107,8 @@ struct Run {
     interrupts: Arc<Interrupts>,
     /// `AIOS_TEAM`.
     team: Option<String>,
+    /// The repository slug, looked up once, by the first PR that needs it.
+    slug: std::sync::OnceLock<Slug>,
 }
 
 /// How one PR ended.
@@ -161,6 +163,7 @@ fn run_review_command(
         claude,
         interrupts,
         team: std::env::var("AIOS_TEAM").ok().filter(|t| !t.is_empty()),
+        slug: std::sync::OnceLock::new(),
     };
     let mut all_ready = true;
     for &n in &args.prs {
@@ -227,10 +230,15 @@ impl Drop for RoundWorktree {
     }
 }
 
+/// Report why the run stopped at PR `n`; the run ends with [`EXIT_STOPPED`].
+fn stopped(err: &mut dyn Write, n: u64, why: impl std::fmt::Display) -> Result<PrEnd> {
+    writeln!(err, "aios loop: pr #{n}: {why}")?;
+    Ok(PrEnd::Stop(EXIT_STOPPED))
+}
+
 fn review_one(run: &Run, n: u64, out: &mut dyn Write, err: &mut dyn Write) -> Result<PrEnd> {
     if let Err(stop) = run.state.kill_switch(&run.gh) {
-        writeln!(err, "aios loop: pr #{n}: {stop}")?;
-        return Ok(PrEnd::Stop(EXIT_STOPPED));
+        return stopped(err, n, stop);
     }
     let pr = pr_view(&run.gh, n)?;
     if let Err(refusal) = team_owner_check(&pr, n, run.team.as_deref()) {
@@ -242,8 +250,7 @@ fn review_one(run: &Run, n: u64, out: &mut dyn Write, err: &mut dyn Write) -> Re
         return Ok(PrEnd::Refused);
     }
     if let Err(stop) = quiet_check(&run.main) {
-        writeln!(err, "aios loop: pr #{n}: {stop}")?;
-        return Ok(PrEnd::Stop(EXIT_STOPPED));
+        return stopped(err, n, stop);
     }
     let _lock = match run.state.lock(n) {
         Ok(lock) => lock,
@@ -253,7 +260,13 @@ fn review_one(run: &Run, n: u64, out: &mut dyn Write, err: &mut dyn Write) -> Re
         }
         Err(LockError::Failed(e)) => return Err(e),
     };
-    let slug = repo_slug(&run.gh)?;
+    let slug = match run.slug.get() {
+        Some(slug) => slug,
+        None => {
+            let slug = repo_slug(&run.gh)?;
+            run.slug.get_or_init(|| slug)
+        }
+    };
     let head = fetch_pr_head(&run.main, n)?;
     let round = RoundWorktree::create(&run.main, n, &head)?;
     let settings = settings::materialise(&run.main, &run.state, n)?;
@@ -266,7 +279,7 @@ fn review_one(run: &Run, n: u64, out: &mut dyn Write, err: &mut dyn Write) -> Re
         config: &run.config,
         source: &run.source,
         gh: &run.gh,
-        slug: &slug,
+        slug,
         state: &run.state,
         fence: Fence::random()?,
     })?;
@@ -290,16 +303,14 @@ fn review_one(run: &Run, n: u64, out: &mut dyn Write, err: &mut dyn Write) -> Re
         Ok(review) => review,
         Err(Abort::Interrupted(code)) => return Ok(PrEnd::Stop(code)),
         Err(Abort::Stopped(stop)) => {
-            writeln!(err, "aios loop: pr #{n}: {stop}")?;
-            return Ok(PrEnd::Stop(EXIT_STOPPED));
+            return stopped(err, n, stop);
         }
     };
 
     // The verdict reads the PR as it is now, not as it was when the round began,
     // and the kill switch once more: a review can take minutes.
     if let Err(stop) = kill_switch() {
-        writeln!(err, "aios loop: pr #{n}: {stop}")?;
-        return Ok(PrEnd::Stop(EXIT_STOPPED));
+        return stopped(err, n, stop);
     }
     let fresh = pr_view(&run.gh, n)?;
     let moved = facts.head_moved
@@ -388,10 +399,8 @@ impl Report<'_> {
 
     fn json(&self) -> Value {
         let lessons = &self.facts.lessons;
-        let versions: serde_json::Map<String, Value> = LENSES
+        let versions: serde_json::Map<String, Value> = STAGES
             .iter()
-            .copied()
-            .chain([VERIFY])
             .map(|stage| (stage.to_string(), json!(self.prompts.version(stage))))
             .collect();
         json!({

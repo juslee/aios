@@ -28,8 +28,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 
 use super::config::{glob_to_regex, Config};
-use super::gate::cross_check;
-use super::git::{changed_paths, git_in, merge_base};
+use super::gate::{self, cross_check};
+use super::git::{git_in, merge_base};
 use super::github::{
     issues_needs_human, pr_checks, review_threads, run_log_failed, PrView, Slug, Thread,
     ThreadComment,
@@ -37,7 +37,6 @@ use super::github::{
 use super::hive::{self, Lessons};
 use super::state::{Disposition, FindingRecord, State};
 use crate::gh::GhRunner;
-use crate::inputs::is_tools_input;
 use crate::merge_ready::gates;
 
 /// The most bytes the change (commit list and diff) carries into a prompt.
@@ -142,7 +141,7 @@ impl Source {
 }
 
 fn first_line_of(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes.split(|&b| b == b'\n').next().unwrap_or(&[])).into_owned()
+    String::from_utf8_lossy(crate::cmd::soak::host::first_line(bytes)).into_owned()
 }
 
 // ---------------------------------------------------------------------------
@@ -376,17 +375,7 @@ pub fn show_path(path: &str) -> String {
     path.escape_default().to_string()
 }
 
-/// `s` cut to at most `max` bytes on a character boundary.
-pub fn cap_bytes(s: &str, max: usize) -> &str {
-    if s.len() <= max {
-        return s;
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
-}
+pub use crate::cmd::hook::cut_to_boundary;
 
 /// The last `max` bytes of `s`, from a character boundary.
 fn tail_bytes(s: &str, max: usize) -> &str {
@@ -466,7 +455,7 @@ impl Facts {
                     out.push_str(&format!(
                         "  {} wrote: {}\n",
                         token(author),
-                        one_line(cap_bytes(text, COMMENT_CAP_BYTES), COMMENT_CAP_BYTES)
+                        one_line(cut_to_boundary(text, COMMENT_CAP_BYTES), COMMENT_CAP_BYTES)
                     ));
                 }
             }
@@ -497,14 +486,14 @@ impl Facts {
                 body.push_str(&format!(
                     "{} wrote:\n{}\n",
                     token(author),
-                    cap_bytes(text, COMMENT_CAP_BYTES)
+                    cut_to_boundary(text, COMMENT_CAP_BYTES)
                 ));
             }
             body.push('\n');
             if body.len() > UNTRUSTED_CAP_BYTES {
                 body = format!(
                     "{}\n[more threads omitted]\n",
-                    cap_bytes(&body, UNTRUSTED_CAP_BYTES)
+                    cut_to_boundary(&body, UNTRUSTED_CAP_BYTES)
                 );
                 break;
             }
@@ -619,15 +608,8 @@ pub fn gather(ctx: &GatherCtx<'_>) -> Result<Facts> {
         .trim()
         .to_string();
     let base = merge_base(ctx.round, "origin/main", &head)?;
-    let changed: BTreeSet<String> = changed_paths(ctx.round, &base, &head)?
-        .into_iter()
-        .map(|c| c.path.to_string_lossy().into_owned())
-        .collect();
-    let gated: Vec<String> = changed
-        .iter()
-        .filter(|p| is_tools_input(p))
-        .cloned()
-        .collect();
+    let changed = gate::changed_between(ctx.round, &base, &head)?;
+    let gated = gate::gated(&changed);
     let github_files: Vec<String> = ctx.pr.facts.files.iter().map(|f| f.path.clone()).collect();
     let cross = cross_check(&changed, &github_files, ctx.pr.facts.changed_files)
         .err()
@@ -638,7 +620,7 @@ pub fn gather(ctx: &GatherCtx<'_>) -> Result<Facts> {
         .lines()
         .any(|l| l.starts_with('+') && !l.starts_with("+++") && l.contains("unsafe"));
     let change_truncated = change_full.len() > CHANGE_CAP_BYTES;
-    let change = cap_bytes(&change_full, CHANGE_CAP_BYTES).to_string();
+    let change = cut_to_boundary(&change_full, CHANGE_CAP_BYTES).to_string();
 
     let kernel_core = ctx
         .config
@@ -963,9 +945,9 @@ mod tests {
     #[test]
     fn byte_caps_respect_char_boundaries() {
         let s = "aé€b";
-        assert_eq!(cap_bytes(s, 2), "a");
-        assert_eq!(cap_bytes(s, 3), "aé");
-        assert_eq!(cap_bytes(s, 100), s);
+        assert_eq!(cut_to_boundary(s, 2), "a");
+        assert_eq!(cut_to_boundary(s, 3), "aé");
+        assert_eq!(cut_to_boundary(s, 100), s);
         assert_eq!(tail_bytes(s, 2), "b");
         assert_eq!(tail_bytes(s, 4), "€b");
     }

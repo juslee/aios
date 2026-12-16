@@ -274,8 +274,8 @@ impl ClaudeCli {
         let parsed = parse_envelope(&stdout);
         if parsed == StageResult::Empty && code != 0 {
             let stderr = std::fs::read(&err).unwrap_or_default();
-            let line = String::from_utf8_lossy(stderr.split(|&b| b == b'\n').next().unwrap_or(&[]))
-                .into_owned();
+            let line =
+                String::from_utf8_lossy(crate::cmd::soak::host::first_line(&stderr)).into_owned();
             return Ok(StageResult::Error(format!("claude exited {code}: {line}")));
         }
         Ok(parsed)
