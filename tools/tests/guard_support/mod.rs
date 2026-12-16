@@ -179,10 +179,14 @@ impl Root {
     /// The environment every process in a scenario starts from: the Python
     /// tests' (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`), with
     /// HOME inside the root and no ambient git, Claude Code or team variables.
+    /// `TZ=UTC` because the lock message formats its `eta` in local time (both
+    /// guards), and the goldens were recorded in UTC: without it the lock rows
+    /// differ on any host whose zone is not UTC.
     pub fn base_env(&self, cmd: &mut Command) {
         cmd.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("LANG", "C.UTF-8")
+            .env("TZ", "UTC")
             .env("HOME", self.path.join("home"))
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1");
