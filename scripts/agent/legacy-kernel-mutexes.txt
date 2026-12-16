@@ -2,6 +2,9 @@ bench.rs:SAMPLE_BUF
 compositor/cursor.rs:CURSOR_POS
 compositor/focus.rs:FOCUS_MANAGER
 compositor/service.rs:COMPOSITOR_CHANNEL
+compositor/shell/status_strip.rs:STATUS_STRIP
+compositor/shell/taskbar.rs:TASKBAR
+compositor/shell/workspace.rs:WORKSPACE
 compositor/surface.rs:SURFACE_TABLE
 compositor/text.rs:TITLE_FONT
 compositor/window.rs:WINDOW_Z_ORDER
