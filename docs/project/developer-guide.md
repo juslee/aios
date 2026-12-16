@@ -2412,6 +2412,7 @@ Agent teams and skills are configured in:
 - **`.claude/rules/*.md`** — project rules Claude Code auto-loads (`01-code-conventions` … `11-teams`)
 - **`.claude/workflows/`** — `audit-loop.js`, one audit round of read-only lenses and skeptics, run by `/audit-loop`
 - **`tools/src/cmd/hook/`** — the `aios hook` programs (`repeat-error`, `path-guard`, `route-shadow`, `route-outcome`); design and limits in `docs/knowledge/decisions/2026-10-06-jl-model-routing-hooks.md`
+- **`tools/src/cmd/guard/`** — `aios guard`, the Rust port of `.claude/hooks/git-push-guard.py` (Tools R5a): same decisions, exit codes and reason bytes, checked against the live Python guard by `tools/tests/guard_parity.rs`. Not wired yet: settings still run the Python guard until R5b. Design in `docs/knowledge/decisions/2026-12-16-jl-guard-port-exact-parity-and-shadow.md`, accepted divergences in `guard::protocol`'s module docs
 - **`.claude/skills/*/SKILL.md`** — skill definitions (frontmatter + step-by-step instructions)
 - **`.claude/skills/justin/`** — the `justin` skills-dir plugin (`.claude-plugin/plugin.json` + `skills/<name>/SKILL.md`). Claude Code loads it in place as `justin@skills-dir` in a trusted workspace (no marketplace or install step) and its skills run as `/justin:<name>`; `claude plugin list` shows it
 - **`.claude/CLAUDE.md`** § Team & Agent Architecture — authoritative summary of all agents and skills

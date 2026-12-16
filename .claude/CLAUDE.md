@@ -307,6 +307,8 @@ aios/
 │                         interleave --arm (2-4 checkouts; CI: soak-matrix.yml), pair report),
 │                         src/cmd/brief/ (aios brief: the session brief), src/cmd/checkpoint/
 │                         (aios checkpoint: WIP commit + push of a claude/* branch, secret scan),
+│                         src/cmd/guard/ (aios guard: exact port of git-push-guard.py, not yet
+│                         wired; parity in tests/guard_parity.rs),
 │                         src/gh.rs (read-only gh runner), src/git.rs, src/merge_ready.rs (verdict),
 │                         tests/ (goldens, fixtures); depends on shared/ (tripwire key catalogue)
 ├── scripts/              agent/ (qemu-lock.sh: the host QEMU lock),
