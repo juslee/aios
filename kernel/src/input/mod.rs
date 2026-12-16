@@ -19,6 +19,12 @@ use crate::drivers::virtio_input;
 /// Typed input event queue. Consumed by the compositor (M24+) or demo thread.
 static INPUT_QUEUE: Mutex<FixedQueue<InputEvent, 256>> = Mutex::new(FixedQueue::new());
 
+/// Set once the compositor takes over `INPUT_QUEUE` (`claim_queue`). From
+/// then on the polling thread only polls and leaves every event for the
+/// compositor; before that (and on text-mode boots, which have no
+/// compositor) it drains and logs events as the M23 demo did.
+static QUEUE_CLAIMED: AtomicBool = AtomicBool::new(false);
+
 /// Current modifier key state (SHIFT | CTRL | ALT | SUPER bitmask).
 static MODIFIER_STATE: AtomicU8 = AtomicU8::new(0);
 
@@ -118,6 +124,15 @@ pub fn poll_if_due() {
             process_raw_event(event);
         }
     }
+}
+
+/// Hand `INPUT_QUEUE` to the caller: the polling thread stops draining it.
+///
+/// The compositor calls this before its loop. Without it both threads pop
+/// the queue and the polling thread, which pops right after it polls, takes
+/// almost every event, so keys and clicks never reach the compositor.
+pub fn claim_queue() {
+    QUEUE_CLAIMED.store(true, Ordering::Release);
 }
 
 /// Pop the next typed event from the input queue.
@@ -341,7 +356,8 @@ fn create_input_thread() {
 /// Input polling thread entry point.
 ///
 /// Polls input devices every ~16ms, translates raw events, and logs
-/// typed events to UART for the M23 demo.
+/// typed events to UART for the M23 demo until the compositor claims the
+/// queue (`claim_queue`).
 fn input_poll_entry() -> ! {
     // Unmask IRQs — enter_scheduler left them masked when it dispatched us.
     // SAFETY: DAIFClr #0x2 clears the IRQ mask bit only. All interrupt
@@ -352,8 +368,10 @@ fn input_poll_entry() -> ! {
     loop {
         poll_if_due();
 
-        // Drain and log events (M23 demo output).
-        while let Some(event) = pop_event() {
+        // Drain and log events (M23 demo output) until the compositor
+        // claims the queue.
+        while !QUEUE_CLAIMED.load(Ordering::Acquire) {
+            let Some(event) = pop_event() else { break };
             match event {
                 InputEvent::Keyboard {
                     key,
