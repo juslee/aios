@@ -36,7 +36,7 @@ const PROMPTS: [&str; 4] = [
 #[test]
 fn committed_config_validates() {
     let config = Config::from_json(&read("scripts/agent/loop-config.json")).expect("valid");
-    assert_eq!(config.per_call_usd, 0.15);
+    assert_eq!(config.per_call_usd, 1.25);
     assert_eq!(config.per_pr_usd, 5.0);
 }
 

@@ -6,7 +6,7 @@
     "verify_hard": "fable",
     "fallback_on_fable_error": "opus"
   },
-  "per_call_usd": 0.15,
+  "per_call_usd": 1.25,
   "per_pr_usd": 5,
   "stage_timeout_seconds": 600,
   "kernel_core_globs": ["kernel/src/{arch,sched,ipc,mm}/**"],
