@@ -505,8 +505,8 @@ fn a_lens_that_errors_twice_makes_the_pr_incomplete() {
 #[test]
 fn exceeding_the_pr_budget_makes_the_pr_incomplete() {
     let mut s = with_finding("sc-budget", "confirmed", "in-diff");
-    s.lens("security", vec![], 0.15);
-    s.lens("conventions", vec![], 0.15);
+    s.lens("security", vec![], 0.5);
+    s.lens("conventions", vec![], 0.5);
     s.lens(
         "correctness",
         vec![finding(
@@ -516,15 +516,15 @@ fn exceeding_the_pr_budget_makes_the_pr_incomplete() {
             1,
             "demo is wrong",
         )],
-        0.15,
+        0.5,
     );
-    s.extra_args = vec!["--budget-usd".to_string(), "0.2".to_string()];
+    s.extra_args = vec!["--budget-usd".to_string(), "1.3".to_string()];
     let o = run(&s);
     assert_eq!(o.code, 1, "{}", dump(&o));
     assert!(o.stdout.contains(": incomplete ("), "{}", dump(&o));
     assert!(
         o.stdout
-            .contains("  incomplete: verify: not run: the $0.2 PR budget is spent"),
+            .contains("  incomplete: verify: not run: the $1.3 PR budget is spent"),
         "{}",
         dump(&o)
     );
