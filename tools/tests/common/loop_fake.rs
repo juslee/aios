@@ -14,6 +14,8 @@
 //! <root>/tree                 the --tree directory, when the scenario has one
 //! <root>/claude/<stage>.json  what the fake claude prints for a stage
 //! <root>/claude-calls/<SEQ>/  argv (NUL-separated), env, stdin, stage, k, pid of one call
+//! <root>/claude-claims/<SEQ>  the empty file that claimed <SEQ> for one call
+//! <root>/claude-state/<stage>.<K>  the empty file that claimed the K-th call of a stage
 //! ```
 //!
 //! The fake claude reads the `stage: <name>` line that opens every rendered
@@ -42,16 +44,24 @@ pub const FAKE_CLAUDE: &str = r#"#!/bin/sh
 # from the environment, because the tests strip every CLAUDE* and AIOS_* variable.
 root=$(cd "${0%/*}/.." && pwd -P)
 
-mkdir -p "$root/claude-calls" "$root/claude-state"
+mkdir -p "$root/claude-calls" "$root/claude-claims" "$root/claude-state"
+
+# Claim a name with the shell's own O_EXCL create (`set -C`), not `mkdir`:
+# uutils mkdir 0.10 (ubuntu-26.04) can report success to two racing callers.
+claim() {
+    (set -C; : >"$1") 2>/dev/null
+}
+
 n=1
 while :; do
     seq=$(printf '%06d' "$n")
-    call=$root/claude-calls/$seq
-    if mkdir "$call" 2>/dev/null; then
+    if claim "$root/claude-claims/$seq"; then
         break
     fi
     n=$((n + 1))
 done
+call=$root/claude-calls/$seq
+mkdir "$call"
 
 printf '%s\0' "$@" >"$call/argv"
 env >"$call/env"
@@ -67,7 +77,7 @@ printf '%s' "$stage" >"$call/stage"
 
 k=1
 while :; do
-    if mkdir "$root/claude-state/$stage.$k" 2>/dev/null; then
+    if claim "$root/claude-state/$stage.$k"; then
         break
     fi
     k=$((k + 1))
@@ -123,7 +133,7 @@ cat "$f"
 "#;
 
 /// The functions `FAKE_CLAUDE` defines (not host tools).
-pub const FAKE_CLAUDE_FUNCTIONS: &[&str] = &["pick"];
+pub const FAKE_CLAUDE_FUNCTIONS: &[&str] = &["claim", "pick"];
 
 /// One logged call of the fake claude.
 #[derive(Debug, Clone)]
