@@ -13,8 +13,11 @@
 //! - a stage that fails is retried once. A `fable` stage that fails is retried
 //!   once on `fallback_on_fable_error` instead, recorded as a fallback. A usage
 //!   limit or a per-call budget overrun is not retried;
-//! - spend is summed against `per_pr_usd`: once it is reached no stage starts,
-//!   and a PR that spent more than the cap is `incomplete`;
+//! - every call's cost counts against `per_pr_usd`, a failed one's too, and a
+//!   timed-out call counts its whole `per_call_usd`. A lens's first attempt
+//!   starts while spend is under the cap; a retry or verify starts only if the
+//!   spend, the running calls' per-call budgets and its own fit under it. A PR
+//!   that spent more than the cap is `incomplete`;
 //! - the kill switch is checked again before verify;
 //! - a stage that fails twice makes the PR `incomplete`; the findings of the
 //!   stages that worked are still reported.
@@ -384,6 +387,20 @@ impl Ledger {
     fn spent(&self) -> f64 {
         self.lock().spent
     }
+
+    /// Why a call that `start` refused could not start.
+    fn refusal(&self, per_call: f64, cap: f64) -> String {
+        let s = self.lock();
+        if s.spent >= cap {
+            format!("the ${cap} PR budget is spent (${:.2})", s.spent)
+        } else {
+            format!(
+                "${:.2} spent and ${:.2} held by running calls leave less than its ${per_call} \
+                 under the ${cap} PR budget",
+                s.spent, s.in_flight
+            )
+        }
+    }
 }
 
 enum Stage {
@@ -443,7 +460,13 @@ fn run_stage(
     for attempt in 0..2u32 {
         let first_lens_attempt = attempt == 0 && matches!(kind, StageKind::Lens);
         if !ledger.start(config.per_call_usd, config.per_pr_usd, first_lens_attempt) {
-            record.result = format!("not run: the ${} PR budget is spent", config.per_pr_usd);
+            let why = ledger.refusal(config.per_call_usd, config.per_pr_usd);
+            // A refused retry keeps the first attempt's failure.
+            record.result = if attempt == 0 {
+                format!("not run: {why}")
+            } else {
+                format!("{failure}; retry not run: {why}")
+            };
             return (Stage::Failed(record.result.clone()), record);
         }
         let use_model = if attempt == 1 && model == "fable" {
@@ -464,8 +487,14 @@ fn run_stage(
             per_call_usd: config.per_call_usd,
             timeout: Duration::from_secs(config.stage_timeout_seconds),
         };
-        // Every call's cost counts against the PR cap, a failed one's too.
+        // Every call's cost counts against the PR cap, a failed one's too. A
+        // killed call printed no cost, so it counts its whole per-call budget.
         let (result, cost) = validate(kind, ctx.claude.run(&call)).unbill();
+        let cost = if matches!(result, StageResult::Timeout) {
+            config.per_call_usd
+        } else {
+            cost
+        };
         ledger.finish(config.per_call_usd, cost);
         record.cost += cost;
         let (reason, retry) = match result {
@@ -492,7 +521,10 @@ fn run_stage(
                 (format!("a tool use was denied ({})", d.join("; ")), true)
             }
             StageResult::Timeout => (
-                format!("timed out after {}s", config.stage_timeout_seconds),
+                format!(
+                    "timed out after {}s (counted as its ${} budget)",
+                    config.stage_timeout_seconds, config.per_call_usd
+                ),
                 true,
             ),
         };
@@ -1174,6 +1206,36 @@ mod tests {
         assert!(
             !ledger.start(1.25, 5.0, true),
             "no lens once the cap is spent"
+        );
+    }
+
+    #[test]
+    fn timed_out_calls_count_their_budget_and_retries_stay_under_the_cap() {
+        let timeouts = || vec![StageResult::Timeout, StageResult::Timeout];
+        let fake = Fake::new(vec![
+            ("correctness", timeouts()),
+            ("security", timeouts()),
+            ("conventions", timeouts()),
+        ]);
+        let review = go(&fake, &facts(), false).expect("a review");
+        assert_eq!(review.status, ReviewStatus::Incomplete);
+        let calls = fake.calls().len();
+        // Each call counts its whole 1.25; three first attempts plus whatever
+        // retries fit never pass the 5 cap.
+        assert!(
+            (review.cost - 1.25 * calls as f64).abs() < 1e-9,
+            "{}",
+            review.cost
+        );
+        assert!(review.cost <= 5.0 + 1e-9, "{}", review.cost);
+        assert!((3..=4).contains(&calls), "{calls}");
+        assert!(
+            review
+                .incomplete
+                .iter()
+                .any(|i| i.contains("timed out after 600s (counted as its $1.25 budget)")),
+            "{:?}",
+            review.incomplete
         );
     }
 

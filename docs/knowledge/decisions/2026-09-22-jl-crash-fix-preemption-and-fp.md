@@ -746,6 +746,10 @@ Pending acceptance soak. The step-1b PR states it, and step 1a delivers what it 
 - Parsing: per boot, the last complete `[tripwire]` line ([observability.md §6.5](../../kernel/observability.md), "Parser contract"), with `src=panic` and `src=exc` lines allowed, since fatal boots end in them. Step 1a stores that whole line beside its selected columns; the golden `Full` line in `shared/src/tripwire.rs`'s tests (`full_line_golden`) is its fixture.
 - Step 1b merges as instrumentation. The H1 and H3 verdicts, and any revision of this ADR they force, wait for this soak.
 
+**Amendment, 2026-12-29 (Tools R2a, #282).**
+
+The third copy of the `aios` binary's input list moved. `TOOLS_INPUTS` is now in `tools/src/inputs.rs`, where the loop's changed-paths gate also uses it, and its drift test (against the justfile's `tools` recipe and the shim) moved with it. `tools/src/cmd/soak/host.rs` keeps the Harness row's dirty test (`tools_inputs_dirty`) and stamp check. The bullet on `shared` as a build input, in the step-1a note, keeps its original text.
+
 **Amendment and errata, 2026-10-09 (crash-fix step 1b; #200).**
 
 Step 1b (`claude/crash-fix-step-1b-tripwires`) built the tripwires and, while doing so, found where this ADR does not match the code or the measurements. This note records the owner's #200 decision and those errata. Each erratum gives the reading that holds from now on. The evidence (boot logs, disassembly, the step-1b review rounds) is in the step-1b PR. Code is cited by function, not by line, except where a commit is named. Decisions 1C and 2B, owner confirmations 1–5 and F1–F8 stay as they are.

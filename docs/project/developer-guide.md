@@ -1607,7 +1607,7 @@ just run
 
 #### PR review (`aios loop review`)
 
-`aios loop review` reviews open pull requests with `claude -p` stages and reports findings and an advisory merge verdict. It is read-only: it writes nothing to GitHub or git. Run it from the main checkout through the shim (a run spends model budget and can take more than 10 minutes), or use `/justin:review <PR>` in a session:
+`aios loop review` reviews open pull requests with `claude -p` stages and reports findings and an advisory merge verdict. It is read-only on GitHub and in history: it writes nothing to GitHub and commits or pushes nothing. Locally it fetches the PR head and uses a temporary round worktree. Run it from the main checkout through the shim (a run spends model budget and can take more than 10 minutes), or use `/justin:review <PR>` in a session:
 
 ```bash
 .claude/hooks/aios loop review 280 149    # one round per PR, in this order

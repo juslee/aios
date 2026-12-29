@@ -103,10 +103,12 @@ fn parse_name_status(out: &[u8]) -> Result<Vec<ChangedPath>> {
 }
 
 /// `git fetch origin pull/<n>/head`, then the head to review: `expected` (the
-/// head `gh` reported) when the fetch brought it in, else what `FETCH_HEAD`
-/// names. `FETCH_HEAD` is shared with every fetch in the main checkout, so it is
-/// read only when `expected` is unknown or missing; gather then sees a head
-/// that differs from `expected`, and the verdict is `pending`.
+/// head `gh` reported) when that commit is present in the repository, else
+/// what `FETCH_HEAD` names. `FETCH_HEAD` is shared with every fetch in the main
+/// checkout, so it is read only when `expected` is unknown or missing; gather
+/// then sees a head that differs from `expected`, and the verdict is `pending`.
+/// A PR head that moved after `gh` read it is caught by the fresh `pr view`
+/// before the verdict.
 pub fn fetch_pr_head(repo: &Path, n: u64, expected: &str) -> Result<String> {
     let mut cmd = git_in(repo);
     cmd.args(["fetch", "--quiet", "origin"])

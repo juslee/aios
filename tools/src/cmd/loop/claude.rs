@@ -288,11 +288,21 @@ impl ClaudeCli {
         let stdout = std::fs::read(&call.out)
             .with_context(|| format!("cannot read {}", call.out.display()))?;
         let parsed = parse_envelope(&stdout);
-        if parsed == StageResult::Empty && code != 0 {
+        // An empty result, billed or not, from a failed exit: report claude's
+        // exit code and stderr instead, and keep the bill.
+        let empty_cost = match &parsed {
+            StageResult::Empty => Some(0.0),
+            StageResult::Billed { result, cost } if **result == StageResult::Empty => Some(*cost),
+            _ => None,
+        };
+        if let (Some(cost), true) = (empty_cost, code != 0) {
             let stderr = std::fs::read(&err).unwrap_or_default();
             let line =
                 String::from_utf8_lossy(crate::cmd::soak::host::first_line(&stderr)).into_owned();
-            return Ok(StageResult::Error(format!("claude exited {code}: {line}")));
+            return Ok(billed(
+                StageResult::Error(format!("claude exited {code}: {line}")),
+                cost,
+            ));
         }
         Ok(parsed)
     }
