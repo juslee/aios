@@ -14,13 +14,15 @@
 //!   once on `fallback_on_fable_error` instead, recorded as a fallback. A usage
 //!   limit or a per-call budget overrun is not retried;
 //! - every call's cost counts against `per_pr_usd`, a failed one's too, and a
-//!   timed-out call counts its whole `per_call_usd`. A lens's first attempt
-//!   starts while spend is under the cap; a retry or verify starts only if the
-//!   spend, the running calls' per-call budgets and its own fit under it. A PR
-//!   that spent more than the cap is `incomplete`;
+//!   call that failed without printing a cost (a timeout, no result event,
+//!   empty output) counts its whole `per_call_usd`. The three lenses' first
+//!   attempts always run, on per-call budgets held before any lens starts; a
+//!   retry or verify starts only if the spend, the held budgets and its own
+//!   fit under the cap. A PR that spent more than the cap is `incomplete`;
 //! - the kill switch is checked again before verify;
-//! - a stage that fails twice makes the PR `incomplete`; the findings of the
-//!   stages that worked are still reported.
+//! - a stage that still fails after its retry (or with none allowed), or that
+//!   the budget refuses, makes the PR `incomplete`; the findings of the stages
+//!   that worked are still reported.
 //!
 //! Every rendered prompt starts with a `stage: <name>` line, so a fake stage can
 //! tell which stage it is serving; to the real model it is harmless context.
@@ -200,7 +202,10 @@ pub enum ReviewStatus {
     /// No confirmed in-diff finding.
     Clean,
     Findings,
-    /// A stage failed twice, or the budget ran out.
+    /// A stage failed after its retry or was refused by the budget, the budget
+    /// ran out, the change was cut, a lens passed the finding cap, or an output
+    /// did not decode or verify skipped a finding (`docs/project/agent-loop.md`
+    /// lists the same reasons).
     Incomplete,
 }
 
@@ -359,22 +364,30 @@ impl Ledger {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Whether a call with budget `per_call` may start under the PR cap `cap`,
-    /// and if so, hold its budget. A lens's first attempt starts while any of
-    /// the cap is left, so the three lenses always run together. Every other
-    /// call (a retry, verify) starts only if the spend, the running calls'
-    /// budgets and its own still fit under the cap.
-    fn start(&self, per_call: f64, cap: f64, first_lens_attempt: bool) -> bool {
+    /// Hold the per-call budgets of the lenses' first attempts, before any lens
+    /// starts: the three lenses always run, and every later call sees their
+    /// budgets as held whether or not their threads have started yet.
+    fn hold_first_attempts(&self, lenses: usize, per_call: f64) {
+        self.lock().in_flight += per_call * lenses as f64;
+    }
+
+    /// Whether a call (a retry, verify) with budget `per_call` may start under
+    /// the PR cap `cap`: the spend, the held budgets and its own must fit. If
+    /// so, hold its budget; if not, say why, read under the same lock.
+    fn start(&self, per_call: f64, cap: f64) -> std::result::Result<(), String> {
         let mut s = self.lock();
-        let fits = if first_lens_attempt {
-            s.spent < cap
-        } else {
-            s.spent + s.in_flight + per_call <= cap + 1e-9
-        };
-        if fits {
+        if s.spent + s.in_flight + per_call <= cap + 1e-9 {
             s.in_flight += per_call;
+            Ok(())
+        } else if s.spent >= cap {
+            Err(format!("the ${cap} PR budget is spent (${:.2})", s.spent))
+        } else {
+            Err(format!(
+                "${:.2} spent and ${:.2} held by running calls leave less than its ${per_call} \
+                 under the ${cap} PR budget",
+                s.spent, s.in_flight
+            ))
         }
-        fits
     }
 
     /// A started call ended and cost `cost`.
@@ -386,20 +399,6 @@ impl Ledger {
 
     fn spent(&self) -> f64 {
         self.lock().spent
-    }
-
-    /// Why a call that `start` refused could not start.
-    fn refusal(&self, per_call: f64, cap: f64) -> String {
-        let s = self.lock();
-        if s.spent >= cap {
-            format!("the ${cap} PR budget is spent (${:.2})", s.spent)
-        } else {
-            format!(
-                "${:.2} spent and ${:.2} held by running calls leave less than its ${per_call} \
-                 under the ${cap} PR budget",
-                s.spent, s.in_flight
-            )
-        }
     }
 }
 
@@ -458,9 +457,14 @@ fn run_stage(
     };
     let mut failure = String::new();
     for attempt in 0..2u32 {
-        let first_lens_attempt = attempt == 0 && matches!(kind, StageKind::Lens);
-        if !ledger.start(config.per_call_usd, config.per_pr_usd, first_lens_attempt) {
-            let why = ledger.refusal(config.per_call_usd, config.per_pr_usd);
+        // A lens's first attempt runs on the budget run_review held for it.
+        let held = attempt == 0 && matches!(kind, StageKind::Lens);
+        let started = if held {
+            Ok(())
+        } else {
+            ledger.start(config.per_call_usd, config.per_pr_usd)
+        };
+        if let Err(why) = started {
             // A refused retry keeps the first attempt's failure.
             record.result = if attempt == 0 {
                 format!("not run: {why}")
@@ -488,9 +492,15 @@ fn run_stage(
             timeout: Duration::from_secs(config.stage_timeout_seconds),
         };
         // Every call's cost counts against the PR cap, a failed one's too. A
-        // killed call printed no cost, so it counts its whole per-call budget.
+        // call that failed without printing a cost (killed at the timeout, no
+        // result event, empty output) may still have spent, so it counts its
+        // whole per-call budget. A usage limit spent nothing.
         let (result, cost) = validate(kind, ctx.claude.run(&call)).unbill();
-        let cost = if matches!(result, StageResult::Timeout) {
+        let unknown = matches!(
+            result,
+            StageResult::Timeout | StageResult::Error(_) | StageResult::Empty
+        );
+        let cost = if unknown && cost == 0.0 {
             config.per_call_usd
         } else {
             cost
@@ -549,7 +559,8 @@ pub fn run_review(ctx: &ReviewCtx<'_>) -> std::result::Result<Review, Abort> {
     let mut incomplete: Vec<String> = Vec::new();
     let mut reported = deterministic(facts);
 
-    // The three lenses, in parallel.
+    // The three lenses, in parallel, each on a budget held before any starts.
+    ledger.hold_first_attempts(LENSES.len(), ctx.config.per_call_usd);
     let lens_results: Vec<(String, Stage, StageRecord)> = std::thread::scope(|scope| {
         let handles: Vec<_> = LENSES
             .iter()
@@ -575,6 +586,8 @@ pub fn run_review(ctx: &ReviewCtx<'_>) -> std::result::Result<Review, Abort> {
                             &prompt,
                         ),
                         Err(e) => {
+                            // No call: give back the budget held for it.
+                            ledger.finish(ctx.config.per_call_usd, 0.0);
                             let why = format!("{e:#}");
                             let record = StageRecord {
                                 stage: lens.to_string(),
@@ -1185,27 +1198,23 @@ mod tests {
     fn the_ledger_holds_running_budgets_against_the_pr_cap() {
         // per_call_usd 1.25 and per_pr_usd 5, as committed.
         let ledger = Ledger::default();
-        for _ in 0..3 {
-            assert!(
-                ledger.start(1.25, 5.0, true),
-                "the three lenses always start"
-            );
-        }
-        // 3.75 running: one retry's 1.25 still fits under 5, a second does not.
-        assert!(ledger.start(1.25, 5.0, false));
-        assert!(!ledger.start(1.25, 5.0, false));
+        ledger.hold_first_attempts(3, 1.25);
+        // 3.75 held: one retry's 1.25 still fits under 5, a second does not.
+        assert!(ledger.start(1.25, 5.0).is_ok());
+        assert_eq!(
+            ledger.start(1.25, 5.0).expect_err("a second retry does not fit"),
+            "$0.00 spent and $5.00 held by running calls leave less than its $1.25 under the $5 PR budget"
+        );
         // Failed calls are billed too: 4 x 1.5 spent, nothing running.
         for _ in 0..4 {
             ledger.finish(1.25, 1.5);
         }
         assert!((ledger.spent() - 6.0).abs() < 1e-9);
-        assert!(
-            !ledger.start(1.25, 5.0, false),
-            "no retry or verify past the cap"
-        );
-        assert!(
-            !ledger.start(1.25, 5.0, true),
-            "no lens once the cap is spent"
+        assert_eq!(
+            ledger
+                .start(1.25, 5.0)
+                .expect_err("no retry or verify past the cap"),
+            "the $5 PR budget is spent ($6.00)"
         );
     }
 
@@ -1228,7 +1237,10 @@ mod tests {
             review.cost
         );
         assert!(review.cost <= 5.0 + 1e-9, "{}", review.cost);
-        assert!((3..=4).contains(&calls), "{calls}");
+        // The first lens to fail gets the one retry that fits (1.25 spent plus
+        // the other two first attempts' 2.5 held plus its 1.25 is 5), in any
+        // thread order; the other retries are refused.
+        assert_eq!(calls, 4);
         assert!(
             review
                 .incomplete
@@ -1237,6 +1249,57 @@ mod tests {
             "{:?}",
             review.incomplete
         );
+    }
+
+    #[test]
+    fn a_refused_retry_keeps_the_first_failure() {
+        // The refusal bills 4.0, so 4.0 plus a retry's 1.25 never fits under 5,
+        // whatever the other lenses are doing.
+        let fake = Fake::new(vec![
+            (
+                "correctness",
+                vec![billed(StageResult::Refusal, 4.0), lens_ok(json!([]), 0.1)],
+            ),
+            ("security", vec![lens_ok(json!([]), 0.1)]),
+            ("conventions", vec![lens_ok(json!([]), 0.1)]),
+        ]);
+        let review = go(&fake, &facts(), false).expect("a review");
+        assert_eq!(review.status, ReviewStatus::Incomplete);
+        let why = review
+            .incomplete
+            .iter()
+            .find(|i| i.starts_with("correctness: "))
+            .expect("correctness is incomplete");
+        assert!(
+            why.starts_with("correctness: the model refused; retry not run: $")
+                && why.ends_with(" under the $5 PR budget"),
+            "{why}"
+        );
+        assert_eq!(
+            fake.calls().iter().filter(|c| c.0 == "correctness").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn verify_refused_with_budget_left_says_why() {
+        let fake = Fake::new(vec![
+            (
+                "correctness",
+                vec![lens_ok(json!([finding("c1", "bad")]), 1.3)],
+            ),
+            ("security", vec![lens_ok(json!([]), 1.3)]),
+            ("conventions", vec![lens_ok(json!([]), 1.3)]),
+        ]);
+        let review = go(&fake, &facts(), false).expect("a review");
+        let want = "verify: not run: $3.90 spent and $0.00 held by running calls leave less \
+                    than its $1.25 under the $5 PR budget";
+        assert!(
+            review.incomplete.iter().any(|i| i == want),
+            "{:?}",
+            review.incomplete
+        );
+        assert!(!fake.calls().iter().any(|c| c.0 == "verify"));
     }
 
     #[test]

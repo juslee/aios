@@ -27,7 +27,7 @@ R2 builds this loop in Rust. These points override the text below where they dif
 - Model aliases are `sonnet`, `opus` and `fable`.
 - Stages get `Read`, `Grep` and `Glob` only, with no Bash (owner, 2026-10-28): an allowed `git diff` or `git log` can write a file through `--output`. Gather puts the PR's commit list and diff in the prompt.
 - The main ruleset requires 6 checks, not 5.
-- Budget (2026-12-29): the defaults are `per_call_usd` 1.25 and `per_pr_usd` 5, not a $15 per-PR cap. The owner raised `per_call_usd` from the probe's 0.15 after the first real run, on PR #283, stopped every lens at the per-call cap. Calls get `--max-budget-usd` only: `--max-turns` is not in the CLI's help, so the loop never passes it. In R2a an exhausted cap makes the review `incomplete` and the reported merge verdict `needs-human`; no label is written.
+- Budget (2026-12-29): the defaults are `per_call_usd` 1.25 and `per_pr_usd` 5, not a $15 per-PR cap. The owner raised `per_call_usd` from the probe's 0.15 after the first real run, on PR #283, stopped every lens at the per-call cap. Calls get `--max-budget-usd` only: `--max-turns` is not in the CLI's help, so the loop never passes it. In R2a an exhausted cap makes the review `incomplete` and the reported merge verdict `needs-human`; no label is written. The same holds for a stage that still fails after its retry (an error, a timeout, empty output): the review is `incomplete` and the verdict `needs-human`, not `pending` as the failure table below says.
 
 ## Context
 

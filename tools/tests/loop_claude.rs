@@ -407,6 +407,28 @@ fn empty_output_and_failures_map_without_a_panic() {
         }
         other => panic!("{other:?}"),
     }
+    // A billed success with no output, from a failed exit: claude's exit code
+    // and stderr are kept, and so is the bill.
+    let (dir, script) = fake_claude(
+        "cat >/dev/null\n\
+         printf '%s' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"total_cost_usd\":0.3}'\n\
+         echo crashed >&2\nexit 3",
+    );
+    match run_with(&script, StageKind::Lens, Duration::from_secs(30), &dir).0 {
+        StageResult::Billed { result, cost } => {
+            assert_eq!(cost, 0.3);
+            match *result {
+                StageResult::Error(line) => {
+                    assert!(
+                        line.contains("exited 3") && line.contains("crashed"),
+                        "{line}"
+                    )
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        other => panic!("{other:?}"),
+    }
     // The program cannot start.
     let dir = unique_dir("loop-claude-missing");
     let (result, _) = run_with(
