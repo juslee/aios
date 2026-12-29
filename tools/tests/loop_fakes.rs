@@ -124,7 +124,8 @@ fn its_modes_print_what_the_stage_runner_expects() {
             }
             "empty" => assert_eq!(parsed, StageResult::Empty),
             "usage-limit" => assert_eq!(parsed, StageResult::UsageLimit),
-            "refusal" => assert_eq!(parsed, StageResult::Refusal),
+            // A refusal is billed ($0.001), and the bill is kept.
+            "refusal" => assert_eq!(parsed.unbill(), (StageResult::Refusal, 0.001)),
             "over-budget" => assert!(matches!(parsed, StageResult::OverBudget { .. })),
             other => unreachable!("{other}"),
         }

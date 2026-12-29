@@ -244,14 +244,24 @@ impl State {
     /// - the `agent-stop` label is missing, or looking it up fails;
     /// - an open `agent-stop` issue exists, or looking for one fails.
     ///
-    /// Run before the first stage and again before verify.
+    /// Run in preflight, before gather, and again before verify when a lens
+    /// reported findings.
     pub fn kill_switch(&self, gh: &dyn GhRunner) -> Result<(), StopReason> {
         let stop = self.stop_file();
-        if stop.exists() {
-            return Err(StopReason(format!(
-                "stopped: the STOP file exists ({})",
-                stop.display()
-            )));
+        match std::fs::symlink_metadata(&stop) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                return Err(StopReason(format!(
+                    "stopped: the STOP file exists ({})",
+                    stop.display()
+                )))
+            }
+            Err(e) => {
+                return Err(StopReason(format!(
+                    "stopped: cannot check the STOP file ({}): {e}; the kill switch fails closed",
+                    stop.display()
+                )))
+            }
         }
         match label_exists(gh, "agent-stop") {
             Ok(true) => {}

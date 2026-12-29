@@ -102,16 +102,35 @@ fn parse_name_status(out: &[u8]) -> Result<Vec<ChangedPath>> {
         .collect()
 }
 
-/// `git fetch origin pull/<n>/head`, then the sha of what it fetched.
-pub fn fetch_pr_head(repo: &Path, n: u64) -> Result<String> {
+/// `git fetch origin pull/<n>/head`, then the head to review: `expected` (the
+/// head `gh` reported) when the fetch brought it in, else what `FETCH_HEAD`
+/// names. `FETCH_HEAD` is shared with every fetch in the main checkout, so it is
+/// read only when `expected` is unknown or missing; gather then sees a head
+/// that differs from `expected`, and the verdict is `pending`.
+pub fn fetch_pr_head(repo: &Path, n: u64, expected: &str) -> Result<String> {
     let mut cmd = git_in(repo);
     cmd.args(["fetch", "--quiet", "origin"])
         .arg(format!("pull/{n}/head"));
     stdout_of(cmd, "fetch")?;
+    if is_full_sha(expected) {
+        let mut cmd = git_in(repo);
+        cmd.args(["cat-file", "-e"])
+            .arg(format!("{expected}^{{commit}}"));
+        if stdout_of(cmd, "cat-file").is_ok() {
+            return Ok(expected.to_string());
+        }
+    }
     let mut cmd = git_in(repo);
     cmd.args(["rev-parse", "--verify", "FETCH_HEAD^{commit}"]);
     let out = stdout_of(cmd, "rev-parse FETCH_HEAD")?;
     Ok(String::from_utf8_lossy(&out).trim().to_string())
+}
+
+/// A 40-digit lower-case hex sha, the only form `gh` reports.
+fn is_full_sha(s: &str) -> bool {
+    s.len() == 40
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// `git worktree add --detach <path> <sha>`.

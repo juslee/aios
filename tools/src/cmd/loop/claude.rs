@@ -108,6 +108,22 @@ pub enum StageResult {
     /// never started). The value is the exit status the run ends with (129
     /// SIGHUP, 130 SIGINT, 131 SIGQUIT, 143 SIGTERM).
     Interrupted(u8),
+    /// A failed call that was still billed: the failure, and what it cost.
+    Billed { result: Box<StageResult>, cost: f64 },
+}
+
+impl StageResult {
+    /// The result without its bill, and what the call cost.
+    pub fn unbill(self) -> (StageResult, f64) {
+        match self {
+            StageResult::Billed { result, cost } => (*result, cost),
+            StageResult::Ok { cost, .. } | StageResult::OverBudget { cost } => {
+                let c = cost;
+                (self, c)
+            }
+            other => (other, 0.0),
+        }
+    }
 }
 
 /// Something that runs stages: [`ClaudeCli`], or a fake in a test. `Sync`
@@ -304,12 +320,12 @@ fn side_file(out: &Path, ext: &str) -> PathBuf {
 /// for a lens that every category is in the taxonomy. Any other result passes
 /// through.
 pub fn validate(kind: StageKind, result: StageResult) -> StageResult {
-    let StageResult::Ok { value, .. } = &result else {
+    let StageResult::Ok { value, cost, .. } = &result else {
         return result;
     };
     match check_shape(kind, value) {
         Ok(()) => result,
-        Err(reason) => StageResult::Error(reason),
+        Err(reason) => billed(StageResult::Error(reason), *cost),
     }
 }
 
@@ -384,20 +400,32 @@ fn classify(r: &Value) -> StageResult {
             denials,
         };
     }
-    if is_usage_limit(r, subtype, is_error) {
-        return StageResult::UsageLimit;
-    }
-    if is_refusal(r, subtype) {
-        return StageResult::Refusal;
-    }
-    if success {
-        return if denials.is_empty() {
+    let failure = if is_usage_limit(r, subtype, is_error) {
+        StageResult::UsageLimit
+    } else if is_refusal(r, subtype) {
+        StageResult::Refusal
+    } else if success {
+        if denials.is_empty() {
             StageResult::Empty
         } else {
             StageResult::PermissionDenied(denials)
-        };
+        }
+    } else {
+        StageResult::Error(error_line(r, subtype))
+    };
+    billed(failure, cost)
+}
+
+/// `failure` with its bill, when the call cost anything.
+fn billed(failure: StageResult, cost: f64) -> StageResult {
+    if cost > 0.0 {
+        StageResult::Billed {
+            result: Box::new(failure),
+            cost,
+        }
+    } else {
+        failure
     }
-    StageResult::Error(error_line(r, subtype))
 }
 
 /// The text fields that can say why a call failed, lower-cased.

@@ -338,18 +338,51 @@ pub struct ReviewCtx<'a> {
     pub kill_switch: &'a (dyn Fn() -> std::result::Result<(), StopReason> + Sync),
 }
 
-/// The running total of a PR's spend, shared by the lens threads.
+/// A PR's spend, shared by the lens threads: what the finished calls cost,
+/// and the per-call budgets of the calls still running.
+#[derive(Default)]
 struct Ledger {
-    spent: Mutex<f64>,
+    inner: Mutex<Spend>,
+}
+
+#[derive(Default)]
+struct Spend {
+    spent: f64,
+    in_flight: f64,
 }
 
 impl Ledger {
-    fn add(&self, cost: f64) {
-        *self.spent.lock().unwrap_or_else(|e| e.into_inner()) += cost;
+    fn lock(&self) -> std::sync::MutexGuard<'_, Spend> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether a call with budget `per_call` may start under the PR cap `cap`,
+    /// and if so, hold its budget. A lens's first attempt starts while any of
+    /// the cap is left, so the three lenses always run together. Every other
+    /// call (a retry, verify) starts only if the spend, the running calls'
+    /// budgets and its own still fit under the cap.
+    fn start(&self, per_call: f64, cap: f64, first_lens_attempt: bool) -> bool {
+        let mut s = self.lock();
+        let fits = if first_lens_attempt {
+            s.spent < cap
+        } else {
+            s.spent + s.in_flight + per_call <= cap + 1e-9
+        };
+        if fits {
+            s.in_flight += per_call;
+        }
+        fits
+    }
+
+    /// A started call ended and cost `cost`.
+    fn finish(&self, per_call: f64, cost: f64) {
+        let mut s = self.lock();
+        s.in_flight = (s.in_flight - per_call).max(0.0);
+        s.spent += cost;
     }
 
     fn spent(&self) -> f64 {
-        *self.spent.lock().unwrap_or_else(|e| e.into_inner())
+        self.lock().spent
     }
 }
 
@@ -408,7 +441,8 @@ fn run_stage(
     };
     let mut failure = String::new();
     for attempt in 0..2u32 {
-        if ledger.spent() >= config.per_pr_usd {
+        let first_lens_attempt = attempt == 0 && matches!(kind, StageKind::Lens);
+        if !ledger.start(config.per_call_usd, config.per_pr_usd, first_lens_attempt) {
             record.result = format!("not run: the ${} PR budget is spent", config.per_pr_usd);
             return (Stage::Failed(record.result.clone()), record);
         }
@@ -430,15 +464,12 @@ fn run_stage(
             per_call_usd: config.per_call_usd,
             timeout: Duration::from_secs(config.stage_timeout_seconds),
         };
-        let result = validate(kind, ctx.claude.run(&call));
+        // Every call's cost counts against the PR cap, a failed one's too.
+        let (result, cost) = validate(kind, ctx.claude.run(&call)).unbill();
+        ledger.finish(config.per_call_usd, cost);
+        record.cost += cost;
         let (reason, retry) = match result {
-            StageResult::Ok {
-                value,
-                cost,
-                denials,
-            } => {
-                ledger.add(cost);
-                record.cost += cost;
+            StageResult::Ok { value, denials, .. } => {
                 record.denials = denials;
                 record.result = "ok".to_string();
                 return (Stage::Done(value), record);
@@ -447,14 +478,12 @@ fn run_stage(
                 record.result = "interrupted".to_string();
                 return (Stage::Interrupted(code), record);
             }
-            StageResult::OverBudget { cost } => {
-                ledger.add(cost);
-                record.cost += cost;
-                (
-                    format!("over the ${} per-call budget", config.per_call_usd),
-                    false,
-                )
-            }
+            StageResult::OverBudget { .. } => (
+                format!("over the ${} per-call budget", config.per_call_usd),
+                false,
+            ),
+            // `unbill` takes the bill off, and a bill never wraps a bill.
+            StageResult::Billed { .. } => ("a result with two bills".to_string(), false),
             StageResult::UsageLimit => ("the account's usage limit".to_string(), false),
             StageResult::Empty => ("no output".to_string(), true),
             StageResult::Error(e) => (e, true),
@@ -483,9 +512,7 @@ pub fn run_review(ctx: &ReviewCtx<'_>) -> std::result::Result<Review, Abort> {
     let untrusted = facts.render_untrusted();
     let prior = facts.render_prior();
     let lessons = facts.lessons.render();
-    let ledger = Ledger {
-        spent: Mutex::new(0.0),
-    };
+    let ledger = Ledger::default();
     let mut stages: Vec<StageRecord> = Vec::new();
     let mut incomplete: Vec<String> = Vec::new();
     let mut reported = deterministic(facts);
@@ -553,6 +580,12 @@ pub fn run_review(ctx: &ReviewCtx<'_>) -> std::result::Result<Review, Abort> {
                     }
                     if total > LENS_FINDING_CAP {
                         record.result = format!("ok (kept {LENS_FINDING_CAP} of {total} findings)");
+                        // A dropped finding was never verified, so the
+                        // review cannot be clean.
+                        incomplete.push(format!(
+                            "{lens}: {} findings past the first {LENS_FINDING_CAP} were not verified",
+                            total - LENS_FINDING_CAP
+                        ));
                     }
                 }
                 Err(e) => {
@@ -1080,6 +1113,97 @@ mod tests {
             review.incomplete
         );
         assert!(!fake.calls().iter().any(|c| c.0 == "verify"));
+    }
+
+    fn billed(result: StageResult, cost: f64) -> StageResult {
+        StageResult::Billed {
+            result: Box::new(result),
+            cost,
+        }
+    }
+
+    #[test]
+    fn a_failed_call_still_counts_against_the_pr_budget() {
+        let fake = Fake::new(vec![
+            ("correctness", vec![lens_ok(json!([]), 0.1)]),
+            (
+                "security",
+                vec![billed(StageResult::Refusal, 0.7), lens_ok(json!([]), 0.1)],
+            ),
+            ("conventions", vec![lens_ok(json!([]), 0.1)]),
+        ]);
+        let review = go(&fake, &facts(), false).expect("a review");
+        assert_eq!(
+            review.status,
+            ReviewStatus::Clean,
+            "{:?}",
+            review.incomplete
+        );
+        assert!((review.cost - 1.0).abs() < 1e-9, "{}", review.cost);
+        let security = review
+            .stages
+            .iter()
+            .find(|s| s.stage == "security")
+            .expect("security");
+        assert_eq!(security.attempts, 2);
+        assert!((security.cost - 0.8).abs() < 1e-9, "{}", security.cost);
+    }
+
+    #[test]
+    fn the_ledger_holds_running_budgets_against_the_pr_cap() {
+        // per_call_usd 1.25 and per_pr_usd 5, as committed.
+        let ledger = Ledger::default();
+        for _ in 0..3 {
+            assert!(
+                ledger.start(1.25, 5.0, true),
+                "the three lenses always start"
+            );
+        }
+        // 3.75 running: one retry's 1.25 still fits under 5, a second does not.
+        assert!(ledger.start(1.25, 5.0, false));
+        assert!(!ledger.start(1.25, 5.0, false));
+        // Failed calls are billed too: 4 x 1.5 spent, nothing running.
+        for _ in 0..4 {
+            ledger.finish(1.25, 1.5);
+        }
+        assert!((ledger.spent() - 6.0).abs() < 1e-9);
+        assert!(
+            !ledger.start(1.25, 5.0, false),
+            "no retry or verify past the cap"
+        );
+        assert!(
+            !ledger.start(1.25, 5.0, true),
+            "no lens once the cap is spent"
+        );
+    }
+
+    #[test]
+    fn findings_past_the_lens_cap_make_the_round_incomplete() {
+        let many: Vec<Value> = (0..LENS_FINDING_CAP + 2)
+            .map(|k| finding(&format!("c{k}"), &format!("claim {k}")))
+            .collect();
+        let refute_all: Vec<Value> = (1..=LENS_FINDING_CAP)
+            .map(|k| {
+                json!({"id": format!("correctness-{k}"), "verdict": "refuted",
+                       "scope": "in-diff", "reason": "no"})
+            })
+            .collect();
+        let fake = Fake::new(vec![
+            ("correctness", vec![lens_ok(Value::Array(many), 0.1)]),
+            ("security", vec![lens_ok(json!([]), 0.1)]),
+            ("conventions", vec![lens_ok(json!([]), 0.1)]),
+            ("verify", vec![verdicts(Value::Array(refute_all), 0.1)]),
+        ]);
+        let review = go(&fake, &facts(), false).expect("a review");
+        assert_eq!(review.status, ReviewStatus::Incomplete);
+        assert!(
+            review.incomplete.iter().any(|i| i
+                == &format!(
+                    "correctness: 2 findings past the first {LENS_FINDING_CAP} were not verified"
+                )),
+            "{:?}",
+            review.incomplete
+        );
     }
 
     #[test]

@@ -199,8 +199,22 @@ fn fetch_pr_head_reads_refs_pull() {
     git(repo.path(), &["checkout", "-q", "main"]);
     git(repo.path(), &["branch", "-q", "-D", "pr"]);
 
-    assert_eq!(fetch_pr_head(repo.path(), 1).expect("fetch"), pr_head);
-    let err = fetch_pr_head(repo.path(), 2).expect_err("no such PR");
+    // No head from gh, or one the fetch did not bring in: FETCH_HEAD decides.
+    assert_eq!(fetch_pr_head(repo.path(), 1, "").expect("fetch"), pr_head);
+    let absent = "0".repeat(40);
+    assert_eq!(
+        fetch_pr_head(repo.path(), 1, &absent).expect("fetch"),
+        pr_head
+    );
+    // A head from gh that is present wins over FETCH_HEAD, which another fetch
+    // in the main checkout may have rewritten.
+    assert_eq!(
+        fetch_pr_head(repo.path(), 1, &pr_head).expect("fetch"),
+        pr_head
+    );
+    let main = sha(&repo, "main");
+    assert_eq!(fetch_pr_head(repo.path(), 1, &main).expect("fetch"), main);
+    let err = fetch_pr_head(repo.path(), 2, "").expect_err("no such PR");
     assert!(err.to_string().contains("fetch failed"), "{err}");
     let _ = std::fs::remove_dir_all(&origin);
 }

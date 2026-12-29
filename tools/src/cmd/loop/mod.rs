@@ -267,7 +267,7 @@ fn review_one(run: &Run, n: u64, out: &mut dyn Write, err: &mut dyn Write) -> Re
             run.slug.get_or_init(|| slug)
         }
     };
-    let head = fetch_pr_head(&run.main, n)?;
+    let head = fetch_pr_head(&run.main, n, &pr.facts.head_ref_oid)?;
     let round = RoundWorktree::create(&run.main, n, &head)?;
     let settings = settings::materialise(&run.main, &run.state, n)?;
     let run_dir = run.state.new_run_dir(n)?;

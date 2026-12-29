@@ -83,6 +83,17 @@ fn result_event(extra: Value) -> Vec<u8> {
     event.to_string().into_bytes()
 }
 
+/// A failed call's result without its bill; the bill must be the event's cost.
+fn billed_failure(stdout: &[u8]) -> StageResult {
+    match parse_envelope(stdout) {
+        StageResult::Billed { result, cost } => {
+            assert_eq!(cost, 0.01, "the bill is the event's total_cost_usd");
+            *result
+        }
+        other => panic!("a failed call with a cost is billed: {other:?}"),
+    }
+}
+
 #[test]
 fn empty_and_broken_output_maps_to_empty_or_error() {
     assert_eq!(parse_envelope(b""), StageResult::Empty);
@@ -99,7 +110,7 @@ fn empty_and_broken_output_maps_to_empty_or_error() {
     ));
     // A success with no structured output and nothing denied.
     assert_eq!(
-        parse_envelope(&result_event(
+        billed_failure(&result_event(
             json!({"subtype": "success", "is_error": false})
         )),
         StageResult::Empty
@@ -114,7 +125,7 @@ fn success_without_output_but_with_denials_is_permission_denied() {
         "permission_denials": [{"tool_name": "Bash", "tool_input": {"command": "gh pr merge"}}],
     }));
     assert_eq!(
-        parse_envelope(&event),
+        billed_failure(&event),
         StageResult::PermissionDenied(vec!["Bash: gh pr merge".to_string()])
     );
 }
@@ -128,7 +139,7 @@ fn refusal_and_usage_limit_mappings() {
         json!({"subtype": "refusal", "is_error": true}),
     ] {
         assert_eq!(
-            parse_envelope(&result_event(extra.clone())),
+            billed_failure(&result_event(extra.clone())),
             StageResult::Refusal,
             "{extra}"
         );
@@ -140,7 +151,7 @@ fn refusal_and_usage_limit_mappings() {
         json!({"subtype": "error_during_execution", "is_error": true, "errors": ["Claude usage limit reached"]}),
     ] {
         assert_eq!(
-            parse_envelope(&result_event(extra.clone())),
+            billed_failure(&result_event(extra.clone())),
             StageResult::UsageLimit,
             "{extra}"
         );
@@ -155,7 +166,7 @@ fn unknown_error_subtype_is_an_error() {
         "errors": ["something odd"],
         "stop_reason": "end_turn",
     }));
-    match parse_envelope(&event) {
+    match billed_failure(&event) {
         StageResult::Error(line) => {
             assert!(
                 line.contains("error_during_execution") && line.contains("something odd"),
@@ -171,7 +182,7 @@ fn unknown_error_subtype_is_an_error() {
         "result": "API Error: overloaded",
         "structured_output": {"findings": []},
     }));
-    assert!(matches!(parse_envelope(&event), StageResult::Error(_)));
+    assert!(matches!(billed_failure(&event), StageResult::Error(_)));
 }
 
 fn ok_with(value: Value) -> StageResult {
