@@ -28,7 +28,7 @@ Run it only for PR numbers the user named, or after the user accepted a `/justin
 
 3. **Report** from the output and the exit code. For each PR give its block as printed, without rewording:
 
-   ```
+   ```text
    pr #<n> @ <sha7>: clean|findings|incomplete (<k> confirmed, <p> pre-existing; $<cost>)
      - [<severity>] <file>:<line> <category>: <claim>
    merge: ready | pending: <reasons> | needs-human: <reasons>
@@ -57,7 +57,7 @@ Esc does not stop it: the review is a background task. Any of these does, and th
 - open an issue labelled `agent-stop` (the loop also stops when that label does not exist or the lookup fails: it fails closed);
 - stop the background task (TaskStop), which ends the stage processes it started.
 
-The kill switch is checked before the first stage, before verify and again before the verdict, so a stop takes effect at the next of those points, not in the middle of a model call. Only the user decides to stop a review; do not create the file or the issue yourself.
+The kill switch is checked before the PR is fetched, before verify (when a lens reported findings) and again before the verdict, so a stop takes effect at the next of those points, not in the middle of a model call. Only the user decides to stop a review; do not create the file or the issue yourself.
 
 ## Rules
 

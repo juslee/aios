@@ -308,9 +308,13 @@ aios/
 │                         interleave --arm (2-4 checkouts; CI: soak-matrix.yml), pair report),
 │                         src/cmd/brief/ (aios brief: the session brief), src/cmd/checkpoint/
 │                         (aios checkpoint: WIP commit + push of a claude/* branch, secret scan),
+│                         src/cmd/loop/ (module pr_loop; aios loop review: read-only PR review,
+│                         three lenses + verify, advisory merge verdict, the Option-A gate),
+│                         src/inputs.rs (the aios binary's inputs: shim freshness and the gate),
 │                         src/gh.rs (read-only gh runner), src/git.rs, src/merge_ready.rs (verdict),
 │                         tests/ (goldens, fixtures); depends on shared/ (tripwire key catalogue)
-├── scripts/              agent/ (qemu-lock.sh: the host QEMU lock),
+├── scripts/              agent/ (qemu-lock.sh: the host QEMU lock; loop-config.json and
+│                         prompts/*.md: aios loop's config and stage prompts),
 │                         docs/baseline.json (accepted docs drift)
 └── docs/                 architecture, phase, knowledge docs
 ```
