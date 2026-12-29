@@ -110,6 +110,9 @@ pub enum StageResult {
     Interrupted(u8),
     /// A failed call that was still billed: the failure, and what it cost.
     Billed { result: Box<StageResult>, cost: f64 },
+    /// The call never started (its files or its process could not be made),
+    /// so it spent nothing.
+    NotStarted(String),
 }
 
 impl StageResult {
@@ -246,27 +249,37 @@ impl ClaudeCli {
         if let Some(code) = self.interrupted() {
             return Ok(StageResult::Interrupted(code));
         }
-        let dir = call
-            .out
-            .parent()
-            .context("the stage output has no directory")?;
-        std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
-        let prompt = side_file(&call.out, "prompt.md");
-        let err = side_file(&call.out, "err");
-        std::fs::write(&prompt, &call.prompt)
-            .with_context(|| format!("cannot write {}", prompt.display()))?;
-        let open = |path: &Path| {
-            File::create(path).with_context(|| format!("cannot create {}", path.display()))
+        // Everything up to the spawn: a failure here ran no model, so it costs
+        // nothing.
+        let spawn = || -> Result<_> {
+            let dir = call
+                .out
+                .parent()
+                .context("the stage output has no directory")?;
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("cannot create {}", dir.display()))?;
+            let prompt = side_file(&call.out, "prompt.md");
+            let err = side_file(&call.out, "err");
+            std::fs::write(&prompt, &call.prompt)
+                .with_context(|| format!("cannot write {}", prompt.display()))?;
+            let open = |path: &Path| {
+                File::create(path).with_context(|| format!("cannot create {}", path.display()))
+            };
+            let mut cmd = self.command(call);
+            cmd.stdin(
+                File::open(&prompt).with_context(|| format!("cannot open {}", prompt.display()))?,
+            )
+            .stdout(open(&call.out)?)
+            .stderr(open(&err)?);
+            let child = Supervisor::spawn(cmd, call.timeout, KILL_AFTER)
+                .with_context(|| format!("cannot start {}", self.program.to_string_lossy()))?;
+            Ok((child, err))
         };
-        let mut cmd = self.command(call);
-        cmd.stdin(
-            File::open(&prompt).with_context(|| format!("cannot open {}", prompt.display()))?,
-        )
-        .stdout(open(&call.out)?)
-        .stderr(open(&err)?);
         let started = Instant::now();
-        let mut child = Supervisor::spawn(cmd, call.timeout, KILL_AFTER)
-            .with_context(|| format!("cannot start {}", self.program.to_string_lossy()))?;
+        let (mut child, err) = match spawn() {
+            Ok(spawned) => spawned,
+            Err(e) => return Ok(StageResult::NotStarted(format!("{e:#}"))),
+        };
         child.warn_as("aios loop");
         let code = loop {
             child.service()?;

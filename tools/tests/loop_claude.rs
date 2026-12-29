@@ -437,7 +437,7 @@ fn empty_output_and_failures_map_without_a_panic() {
         Duration::from_secs(30),
         &dir,
     );
-    assert!(matches!(result, StageResult::Error(_)), "{result:?}");
+    assert!(matches!(result, StageResult::NotStarted(_)), "{result:?}");
 }
 
 #[test]

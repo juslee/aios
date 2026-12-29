@@ -14,8 +14,9 @@
 //!   once on `fallback_on_fable_error` instead, recorded as a fallback. A usage
 //!   limit or a per-call budget overrun is not retried;
 //! - every call's cost counts against `per_pr_usd`, a failed one's too, and a
-//!   call that failed without printing a cost (a timeout, no result event,
-//!   empty output) counts its whole `per_call_usd`. The three lenses' first
+//!   call that ran but printed no cost (a timeout, no result event, empty
+//!   output) counts its whole `per_call_usd`; one that never started counts
+//!   nothing. The three lenses' first
 //!   attempts always run, on per-call budgets held before any lens starts; a
 //!   retry or verify starts only if the spend, the held budgets and its own
 //!   fit under the cap. A PR that spent more than the cap is `incomplete`;
@@ -347,7 +348,7 @@ pub struct ReviewCtx<'a> {
 }
 
 /// A PR's spend, shared by the lens threads: what the finished calls cost,
-/// and the per-call budgets of the calls still running.
+/// and the per-call budgets held for calls running or about to run.
 #[derive(Default)]
 struct Ledger {
     inner: Mutex<Spend>,
@@ -383,8 +384,8 @@ impl Ledger {
             Err(format!("the ${cap} PR budget is spent (${:.2})", s.spent))
         } else {
             Err(format!(
-                "${:.2} spent and ${:.2} held by running calls leave less than its ${per_call} \
-                 under the ${cap} PR budget",
+                "${:.2} spent and ${:.2} held for running or pending calls leave less than its \
+                 ${per_call} under the ${cap} PR budget",
                 s.spent, s.in_flight
             ))
         }
@@ -492,9 +493,10 @@ fn run_stage(
             timeout: Duration::from_secs(config.stage_timeout_seconds),
         };
         // Every call's cost counts against the PR cap, a failed one's too. A
-        // call that failed without printing a cost (killed at the timeout, no
-        // result event, empty output) may still have spent, so it counts its
-        // whole per-call budget. A usage limit spent nothing.
+        // call that ran but printed no cost (killed at the timeout, no result
+        // event, empty output) may still have spent, so it counts its whole
+        // per-call budget. A call that never started, or hit the usage limit,
+        // spent nothing.
         let (result, cost) = validate(kind, ctx.claude.run(&call)).unbill();
         let unknown = matches!(
             result,
@@ -524,6 +526,7 @@ fn run_stage(
             // `unbill` takes the bill off, and a bill never wraps a bill.
             StageResult::Billed { .. } => ("a result with two bills".to_string(), false),
             StageResult::UsageLimit => ("the account's usage limit".to_string(), false),
+            StageResult::NotStarted(e) => (format!("could not start: {e}"), true),
             StageResult::Empty => ("no output".to_string(), true),
             StageResult::Error(e) => (e, true),
             StageResult::Refusal => ("the model refused".to_string(), true),
@@ -1203,7 +1206,7 @@ mod tests {
         assert!(ledger.start(1.25, 5.0).is_ok());
         assert_eq!(
             ledger.start(1.25, 5.0).expect_err("a second retry does not fit"),
-            "$0.00 spent and $5.00 held by running calls leave less than its $1.25 under the $5 PR budget"
+            "$0.00 spent and $5.00 held for running or pending calls leave less than its $1.25 under the $5 PR budget"
         );
         // Failed calls are billed too: 4 x 1.5 spent, nothing running.
         for _ in 0..4 {
@@ -1252,6 +1255,50 @@ mod tests {
     }
 
     #[test]
+    fn failures_without_a_printed_cost_count_their_budget() {
+        let fake = Fake::new(vec![
+            (
+                "correctness",
+                vec![StageResult::Error("x".to_string()), StageResult::Empty],
+            ),
+            (
+                "security",
+                // Not retried, so its printed cost is all it spends.
+                vec![billed(StageResult::UsageLimit, 0.3)],
+            ),
+            (
+                "conventions",
+                vec![
+                    StageResult::NotStarted("cannot start claude".to_string()),
+                    StageResult::UsageLimit,
+                ],
+            ),
+        ]);
+        let review = go(&fake, &facts(), false).expect("a review");
+        let cost = |stage: &str| {
+            review
+                .stages
+                .iter()
+                .find(|s| s.stage == stage)
+                .expect("the stage")
+                .cost
+        };
+        // An unbilled error or empty output counts its 1.25 (both attempts ran
+        // only if the retry fit; each attempt that ran counts 1.25).
+        let correctness_calls = fake.calls().iter().filter(|c| c.0 == "correctness").count();
+        assert!((cost("correctness") - 1.25 * correctness_calls as f64).abs() < 1e-9);
+        // A printed cost wins over the estimate.
+        assert!(
+            (cost("security") - 0.3).abs() < 1e-9,
+            "{}",
+            cost("security")
+        );
+        // A call that never started costs nothing (its retry, if it fits, hits
+        // the usage limit, which costs nothing too).
+        assert_eq!(cost("conventions"), 0.0);
+    }
+
+    #[test]
     fn a_refused_retry_keeps_the_first_failure() {
         // The refusal bills 4.0, so 4.0 plus a retry's 1.25 never fits under 5,
         // whatever the other lenses are doing.
@@ -1292,8 +1339,8 @@ mod tests {
             ("conventions", vec![lens_ok(json!([]), 1.3)]),
         ]);
         let review = go(&fake, &facts(), false).expect("a review");
-        let want = "verify: not run: $3.90 spent and $0.00 held by running calls leave less \
-                    than its $1.25 under the $5 PR budget";
+        let want = "verify: not run: $3.90 spent and $0.00 held for running or pending calls \
+                    leave less than its $1.25 under the $5 PR budget";
         assert!(
             review.incomplete.iter().any(|i| i == want),
             "{:?}",
