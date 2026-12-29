@@ -213,10 +213,11 @@ test:
 # unmerged input commit look merged.
 # The shim treats a missing or mismatched stamp as stale, and repeats the dirty
 # test on a dirty stamp; the inputs list, the dirty test and the format must
-# match the shim's, and those of tools/src/cmd/soak/host.rs (TOOLS_INPUTS,
-# tools_inputs_dirty, tools_stamp), which reads the stamp for a soak's Harness
-# row; its tests check the inputs list and the exclude anchors against this
-# recipe and the shim.
+# match the shim's, tools/src/inputs.rs (TOOLS_INPUTS, which the loop's
+# changed-paths gate also uses) and tools/src/cmd/soak/host.rs
+# (tools_inputs_dirty, tools_stamp), which reads the stamp for a soak's Harness
+# row. The tests in tools/src/inputs.rs check the inputs list and the exclude
+# anchors against this recipe and the shim.
 # Build the host tools binary target/tools/installed/aios (run through .claude/hooks/aios)
 tools:
     #!/bin/sh
