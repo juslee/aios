@@ -110,13 +110,13 @@ Press Esc to interrupt the current turn; close the terminal to end the session. 
 - an open issue labelled `agent-stop`; the run also stops when that label does not exist or the lookup fails, because the switch fails closed;
 - stopping the background task (TaskStop), which stops the model stages' process groups, ends the run with a signal exit code and keeps its run directory.
 
-The first two are checked before the first stage, before verify and again before the verdict, so they take effect at the next of those points, not in the middle of a model call; the run then exits 4. A quiet window on the QEMU lock (`mode=quiet`) also ends it with exit 4. No unattended runner exists yet: the scheduled and auto-merge parts of the loop are later stages.
+The first two are checked before the PR is fetched, before verify (when a lens reported findings) and again before the verdict, so they take effect at the next of those points, not in the middle of a model call; the run then exits 4. A quiet window on the QEMU lock (`mode=quiet`) also ends it with exit 4. No unattended runner exists yet: the scheduled and auto-merge parts of the loop are later stages.
 
 -----
 
 ## PR loop (R2a)
 
-`aios loop review <PR>... [--tree DIR] [--budget-usd N]` ([source](../../tools/src/cmd/loop/)) is the first part of the PR loop. It is read-only and advisory. Run it as `.claude/hooks/aios loop review <PR>...` from the main checkout, or through `/justin:review`. It spends model budget (up to `per_pr_usd` per PR), so the settings carry an `ask` rule on every `aios loop` spelling (the shim, the installed binary, `cargo run … loop`): every run prompts once, and a background-only or `-p` run with nobody to answer is refused. R2b adds fixing, pushing, thread replies and `aios loop merge`; R2c adds the evals.
+`aios loop review <PR>... [--tree DIR] [--budget-usd N]` ([source](../../tools/src/cmd/loop/)) is the first part of the PR loop. It is read-only and advisory. Run it as `.claude/hooks/aios loop review <PR>...` from the main checkout, or through `/justin:review`. It spends model budget, up to `per_pr_usd` per PR: every call's cost counts, a failed one's too, and a retry or verify starts only if the spend, the budgets of the calls still running and its own `per_call_usd` fit under the cap. The three lenses' first attempts always start together, so a `--budget-usd` below three times `per_call_usd` can be passed by those three calls; the CLI also checks `--max-budget-usd` only after spending, so one call can pass its own budget by a little. The settings therefore carry an `ask` rule on every `aios loop` spelling (the shim, the installed binary, `cargo run … loop`): every run prompts once, and a background-only or `-p` run with nobody to answer is refused. R2b adds fixing, pushing, thread replies and `aios loop merge`; R2c adds the evals.
 
 For each PR, in the order given, it does one round:
 
